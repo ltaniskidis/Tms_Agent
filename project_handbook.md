@@ -171,6 +171,8 @@ dotnet build -c Release
 dotnet run -c Release --project Tms.CentralManagement --no-build
 ```
 
+> Για τη step-by-step διαδικασία δημοσίευσης στον **παραγωγικό Docker server (`hermes` / `https://tmsagent.cdgr.dev`)**, δες το [production_deploy_guide.md](production_deploy_guide.md).
+
 ---
 
 ## 4. Κανόνες Ανάπτυξης & Αποφυγής Σφαλμάτων (Regression Prevention Rules)

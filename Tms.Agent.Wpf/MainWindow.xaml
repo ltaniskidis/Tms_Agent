@@ -4,6 +4,7 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:Tms.Agent.Wpf"
+        xmlns:helpers="clr-namespace:Tms.Agent.Wpf.Helpers"
         xmlns:vm="clr-namespace:Tms.Agent.Wpf.ViewModels"
         mc:Ignorable="d"
         Title="{Binding WindowTitle}" 
@@ -71,6 +72,34 @@
                             <Trigger Property="IsFocused" Value="True">
                                 <Setter Property="BorderBrush" Value="#6366F1"/>
                                 <Setter Property="Background" Value="#1C1C2A"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- PasswordBox Field Style -->
+        <Style TargetType="PasswordBox">
+            <Setter Property="Background" Value="#16161F" />
+            <Setter Property="BorderBrush" Value="#2B2B3C" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="Padding" Value="10,8,10,8" />
+            <Setter Property="SelectionBrush" Value="#6366F1" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="border" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="false" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsFocused" Value="True">
+                                <Setter Property="BorderBrush" Value="#6366F1"/>
+                                <Setter Property="Background" Value="#1C1C2A"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#A0A0B0"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -747,7 +776,8 @@
                             <!-- Direct Connection String -->
                             <StackPanel Visibility="{Binding IsDirectConnection, Converter={StaticResource BoolToVis}}">
                                 <TextBlock Text="SQL Server Connection String:" FontSize="12" Foreground="#A0A0B0" Margin="0,0,0,5"/>
-                                <TextBox Text="{Binding EditConnectionString, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,15" IsReadOnly="{Binding IsSettingsLocked}"/>
+                                <TextBox Text="{Binding EditConnectionString, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,15" IsReadOnly="{Binding IsSettingsLocked}" Visibility="{Binding IsOwner, Converter={StaticResource BoolToVis}}"/>
+                                <TextBox Text="{Binding MaskedEditConnectionString, Mode=OneWay}" Margin="0,0,0,15" IsReadOnly="True" Visibility="{Binding IsNotOwner, Converter={StaticResource BoolToVis}}"/>
                             </StackPanel>
 
                             <!-- Connection String Builder -->
@@ -772,7 +802,9 @@
                                         </StackPanel>
                                         <StackPanel Grid.Column="1" Margin="5,0,0,0">
                                             <TextBlock Text="Κωδικός Χρήστη:" FontSize="12" Foreground="#A0A0B0" Margin="0,0,0,5"/>
-                                            <TextBox Text="{Binding EditDbPassword, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsSettingsLocked}"/>
+                                            <PasswordBox helpers:PasswordBoxHelper.BindPassword="True"
+                                                         helpers:PasswordBoxHelper.BoundPassword="{Binding EditDbPassword, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         IsEnabled="{Binding IsOwner}"/>
                                         </StackPanel>
                                     </Grid>
                                 </StackPanel>

@@ -242,9 +242,22 @@ dotnet run -c Release --project Tms.CentralManagement --no-build
     * **Έλεγχος & Προστασία URL (URL Validation):** Στη σελίδα «Ρυθμίσεις Συστήματος», κάθε νέο URL ελέγχεται υποχρεωτικά πριν την αποθήκευση και αποστολή του στους Agents. Εάν το URL δεν έχει έγκυρη σύνταξη ή δεν ανταποκρίνεται ενεργός διακομιστής TMS Central (μέσω reachability check & TMS handshake), η αποθήκευση ακυρώνεται και εμφανίζεται αναλυτικό σφάλμα, προστατεύοντας τους Agents από ακούσια αποσύνδεση. Υπάρχει επίσης κουμπί «🔍 Έλεγχος» για άμεση δοκιμή από το UI.
     * Κατά την επόμενη επικοινωνία (check updates) των Agents (τόσο της υπηρεσίας Service όσο και του WPF GUI Panel), αν διαπιστωθεί διαφορετικό URL από το τρέχον, ο Agent ενημερώνει αυτόματα τις τοπικές του ρυθμίσεις (`settings.json`) και από εκείνο το σημείο και μετά επικοινωνεί αποκλειστικά με το νέο URL.
 
+20. **Ορατότητα Εκδόσεων ERP στους Client & Προστασία Κωδικών Βάσης στον Agent:**
+    * **Αναμονή Αναβάθμισης Βάσης (Client Visibility):** Όταν κυκλοφορεί νέα έκδοση ERP με SQL scripts, όλοι οι σταθμοί με ρόλο `Client` βλέπουν κανονικά τη διαθέσιμη έκδοση και τις σημειώσεις έκδοσης σε κατάσταση **«Αναμονή αναβάθμισης βάσης από Server...»** (`IsWaitingForDb = true`), χωρίς να επιτρέπεται η εκτέλεση πριν από τον Admin/Server. Για τον έλεγχο της βάσης, ο Central Server επιλέγει τη νεότερη έκδοση βάσης ανάμεσα σε **όλα** τα ενεργά (`!IsPendingDelete`) μηχανήματα `Both` / `SqlServer` του πελάτη (αποτρέποντας μπλοκάρισμα από παλιούς ανενεργούς servers).
+    * **Απόκρυψη Κωδικών Βάσης:** Στην καρτέλα «Προφίλ Εταιρειών» του WPF Agent, ο κωδικός χρήστη SQL προβάλλεται αποκλειστικά μέσω `PasswordBox` (κλειδωμένος για μη-`Owner`), ενώ σε λειτουργία Direct Connection String οι παράμετροι `Password`/`Pwd` μασκάρονται (`******`) για όλους τους μη-`Owner` χρήστες (`Admin`, `Operator`) καθώς και στα αρχεία καταγραφής (logs).
+
 ---
 
 ## 5. Changelog / Ιστορικό Εκδόσεων
+
+### Έκδοση 1.5.102
+* **Ημερομηνία:** 07/12/2026
+* **Αφορά:** Server & Client
+* **Περιγραφή:**
+  * **Server:** Επαναφορά της ορατότητας των νέων εκδόσεων ERP στους `Client` σταθμούς πριν από την αναβάθμιση της βάσης, με κατάσταση `IsWaitingForDb = true` («Αναμονή αναβάθμισης βάσης από Server...») και απόκρυψη του κουμπιού εκτέλεσης έως ότου αναβαθμιστεί η βάση.
+  * **Server:** Διόρθωση της επίλυσης έκδοσης βάσης (`ResolveBestServerProfileAsync`) ώστε να εξετάζονται όλα τα ενεργά (`!IsPendingDelete`) μηχανήματα `Both`/`SqlServer` του πελάτη (αντί τυχαίου `FirstOrDefault`) και να επιλέγεται η υψηλότερη έκδοση βάσης, με αριθμητική σύγκριση script (`>=`) μέσω `EvaluateClientDbUpToDate`.
+  * **Client:** Απόκρυψη του κωδικού βάσης δεδομένων στον Agent μέσω `PasswordBox` (με `PasswordBoxHelper`) στο Builder mode, μασκάρισμα των `Password`/`Pwd` στο Direct Connection String (`MaskedEditConnectionString`) για `Operator` και `Admin`, και μασκάρισμα κωδικών στα logs (`LocalProfile.MaskConnectionStringPassword`).
+  * **Tests:** Προσθήκη unit tests στο `Tms.Agent.Tests` (`UpdatesControllerClientSyncTests` και `LocalProfileMaskingTests`).
 
 ### Έκδοση 1.5.101
 * **Ημερομηνία:** 03/09/2026

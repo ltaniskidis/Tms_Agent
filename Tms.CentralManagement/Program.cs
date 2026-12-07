@@ -3230,6 +3230,27 @@ GO
         hasChanges = true;
     }
 
+    if (!context.Versions.Any(v => v.VersionNumber == "1.5.102"))
+    {
+        var systemReleaseVersion = new VersionInfo
+        {
+            VersionNumber = "1.5.102",
+            ReleaseDate = DateTime.UtcNow,
+            Description = "Αφορά: Server & Client - Επαναφορά ορατότητας αναβαθμίσεων ERP στους Client σταθμούς (σε αναμονή βάσης), διόρθωση επιλογής έκδοσης βάσης από ενεργούς Servers/Both και απόκρυψη κωδικών βάσης στον Agent.",
+            BinaryFileUrl = "/packages/app_1.5.102.zip",
+            SecurityCode = "clever2026",
+            IsActive = true,
+            IsCurrent = true,
+            TargetType = "System"
+        };
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Οι σταθμοί με ρόλο Client βλέπουν πλέον πάντα τις διαθέσιμες εκδόσεις ERP με κατάσταση αναμονής (IsWaitingForDb = true) έως ότου αναβαθμιστεί η βάση, χωρίς να αποκρύπτεται η ενημέρωση." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Βελτίωση επίλυσης έκδοσης βάσης για Client σταθμούς (ResolveBestServerProfileAsync) ώστε να επιλέγεται η νεότερη έκδοση βάσης από οποιοδήποτε ενεργό μηχάνημα Both/SqlServer του πελάτη, αγνοώντας ανενεργούς/παλιούς servers και εγγραφές προς διαγραφή, με αριθμητική σύγκριση script (>=)." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Αντικατάσταση του πεδίου κωδικού βάσης με PasswordBox στην καρτέλα Προφίλ Εταιρειών, μασκάρισμα του Password/Pwd στο Connection String (Direct mode) για όλους τους μη-Owner ρόλους και μασκάρισμα κωδικών στα logs." });
+
+        context.Versions.Add(systemReleaseVersion);
+        hasChanges = true;
+    }
+
     // Ensure only the latest System version is marked as current
     var systemVersions = context.Versions.Local.Concat(context.Versions).Where(v => v.TargetType == "System").ToList();
     if (systemVersions.Any())

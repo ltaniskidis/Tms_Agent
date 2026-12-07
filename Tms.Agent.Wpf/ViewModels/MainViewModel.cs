@@ -335,7 +335,19 @@ namespace Tms.Agent.Wpf.ViewModels
         public string EditTargetExeName { get => _editTargetExeName; set => SetProperty(ref _editTargetExeName, value); }
 
         private string _editConnectionString = string.Empty;
-        public string EditConnectionString { get => _editConnectionString; set => SetProperty(ref _editConnectionString, value); }
+        public string EditConnectionString
+        {
+            get => _editConnectionString;
+            set
+            {
+                if (SetProperty(ref _editConnectionString, value))
+                {
+                    OnPropertyChanged(nameof(MaskedEditConnectionString));
+                }
+            }
+        }
+
+        public string MaskedEditConnectionString => LocalProfile.MaskConnectionStringPassword(_editConnectionString);
 
         private string _editConnectionStringType = "Direct";
         public string EditConnectionStringType 
@@ -441,6 +453,7 @@ namespace Tms.Agent.Wpf.ViewModels
                 if (SetProperty(ref _userRole, value))
                 {
                     OnPropertyChanged(nameof(IsOwner));
+                    OnPropertyChanged(nameof(IsNotOwner));
                     OnPropertyChanged(nameof(IsAdmin));
                     OnPropertyChanged(nameof(IsOperator));
                     OnPropertyChanged(nameof(CurrentRoleText));
@@ -451,6 +464,7 @@ namespace Tms.Agent.Wpf.ViewModels
         }
 
         public bool IsOwner => UserRole == "Owner";
+        public bool IsNotOwner => !IsOwner;
         public bool IsAdmin => UserRole == "Admin" || UserRole == "Owner";
         public bool IsOperator => UserRole == "Operator";
 
@@ -1449,6 +1463,7 @@ namespace Tms.Agent.Wpf.ViewModels
             IsSettingsLocked = role != "Owner";
 
             OnPropertyChanged(nameof(IsOwner));
+            OnPropertyChanged(nameof(IsNotOwner));
             OnPropertyChanged(nameof(IsAdmin));
             OnPropertyChanged(nameof(IsOperator));
             OnPropertyChanged(nameof(CurrentRoleText));

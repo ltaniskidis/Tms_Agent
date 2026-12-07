@@ -77,7 +77,7 @@ namespace Tms.Agent.Core.Models
 
                 parts.Add("TrustServerCertificate=True");
                 var built = string.Join(";", parts) + ";";
-                log?.Invoke($"Κατασκευή Connection String: {built.Replace(DbPassword, "******")}");
+                log?.Invoke($"Κατασκευή Connection String: {MaskConnectionStringPassword(built)}");
                 return built;
             }
             else if (string.Equals(ConnectionStringType, "ConfigFile", StringComparison.OrdinalIgnoreCase))
@@ -255,12 +255,29 @@ namespace Tms.Agent.Core.Models
                     log?.Invoke($"Σφάλμα ανάγνωσης αρχείου ρυθμίσεων: {ex.Message}");
                 }
 
-                log?.Invoke($"Αποτυχία εύρεσης Connection String στο αρχείο. Χρήση fallback: {ConnectionString}");
+                log?.Invoke($"Αποτυχία εύρεσης Connection String στο αρχείο. Χρήση fallback: {MaskConnectionStringPassword(ConnectionString)}");
                 return ConnectionString;
             }
 
             // Direct fallback
             return ConnectionString;
+        }
+
+        /// <summary>
+        /// Masks Password / Pwd values inside a SQL Server connection string for safe UI display and logging.
+        /// </summary>
+        public static string MaskConnectionStringPassword(string? connectionString)
+        {
+            if (string.IsNullOrEmpty(connectionString))
+            {
+                return string.Empty;
+            }
+
+            return Regex.Replace(
+                connectionString,
+                @"((?:^|;)\s*(?:Password|Pwd)\s*=\s*)[^;]*",
+                "$1******",
+                RegexOptions.IgnoreCase);
         }
 
         private string? FindConnectionStringInJson(JsonElement element)

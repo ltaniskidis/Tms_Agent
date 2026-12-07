@@ -220,22 +220,15 @@ namespace Tms.CentralManagement.Controllers
             {
                 var dbProfile = client.Profiles.FirstOrDefault(p => p.ProfileId == localProfile.ProfileId);
                 
-                ClientProfile? serverProfile = null;
+                string dbVerStr = dbProfile?.LastUpdatedDbVersion ?? "0";
                 if (isClient)
                 {
-                    serverProfile = await _context.ClientProfiles
-                        .Join(_context.Clients, 
-                              p => p.ClientMachineId, 
-                              c => c.Id, 
-                              (p, c) => new { Profile = p, Client = c })
-                        .Where(x => x.Profile.ProfileId == localProfile.ProfileId && 
-                                    x.Client.CustomerId == client.CustomerId && 
-                                    x.Client.MachineRole != "Client")
-                        .Select(x => x.Profile)
-                        .FirstOrDefaultAsync();
+                    var serverProfile = await ResolveBestServerProfileAsync(client.CustomerId, localProfile);
+                    if (serverProfile != null && !string.IsNullOrEmpty(serverProfile.LastUpdatedDbVersion))
+                    {
+                        dbVerStr = serverProfile.LastUpdatedDbVersion;
+                    }
                 }
-
-                string dbVerStr = serverProfile?.LastUpdatedDbVersion ?? dbProfile?.LastUpdatedDbVersion ?? "0";
 
                 if (dbProfile == null)
                 {
@@ -301,6 +294,11 @@ namespace Tms.CentralManagement.Controllers
 
                     if (needsSync)
                     {
+                        if (isClient && !string.IsNullOrEmpty(dbVerStr))
+                        {
+                            dbProfile.LastUpdatedDbVersion = dbVerStr;
+                        }
+
                         response.ConfigCommands.Add(new ProfileConfigCommandDto
                         {
                             CommandType = "SaveProfile",
@@ -414,50 +412,10 @@ namespace Tms.CentralManagement.Controllers
 
                         if (isClient)
                         {
-                            // Check if database is already upgraded to allow operators to pull updated EXE
-                            // dbVerStr was already retrieved at the beginning of the loop
-
-                            if (Version.TryParse(dbVerStr, out var dbVer))
-                            {
-                                isDbUpToDate = dbVer >= latestParsed;
-                            }
-                            else if (!string.IsNullOrEmpty(dbVerStr))
-                            {
-                                var lastScript = pendingScripts.OrderBy(s => s.SequenceOrder).LastOrDefault();
-                                if (lastScript != null)
-                                {
-                                    if (!_scriptIdentCache.TryGetValue(lastScript.Id, out var lastScriptIdent))
-                                    {
-                                        lastScriptIdent = lastScript.ScriptName;
-                                        var blocks = ParseBulkScriptFileContent(lastScript.ScriptContent);
-                                        if (blocks.Any())
-                                        {
-                                            lastScriptIdent = blocks.Last().ScriptNumber;
-                                        }
-                                        else
-                                        {
-                                            lastScriptIdent = Path.GetFileNameWithoutExtension(lastScript.ScriptName);
-                                        }
-                                        _scriptIdentCache[lastScript.Id] = lastScriptIdent;
-                                    }
-                                    isDbUpToDate = string.Equals(dbVerStr, lastScriptIdent, StringComparison.OrdinalIgnoreCase);
-                                }
-                                else
-                                {
-                                    isDbUpToDate = true;
-                                }
-                            }
-                            else
-                            {
-                                isDbUpToDate = !pendingScripts.Any();
-                            }
-
+                            // Allow Client machines to always see new program versions, but keep them waiting
+                            // until at least one Server/Both machine has upgraded the database.
+                            isDbUpToDate = EvaluateClientDbUpToDate(dbVerStr, latestParsed, allScriptsInRange);
                             needsUpdate = latestProgParsed > currentProgVer;
-
-                            if (needsUpdate && !dbProfile.IsAuthorizedForUpdate && !isDbUpToDate)
-                            {
-                                needsUpdate = false;
-                            }
                         }
                         else
                         {
@@ -477,14 +435,7 @@ namespace Tms.CentralManagement.Controllers
 
                         if (needsUpdate)
                         {
-                            bool isWaitingForDb = false;
-                            if (hasPendingScripts && isClient)
-                            {
-                                if (!isDbUpToDate)
-                                {
-                                    isWaitingForDb = true;
-                                }
-                            }
+                            bool isWaitingForDb = isClient && !isDbUpToDate;
 
                             // Build the scripts list, including all scripts from versions > currentDbVer up to latestParsed, ordered by version and then sequence order
                             var sortedScripts = allScriptsInRange
@@ -510,7 +461,9 @@ namespace Tms.CentralManagement.Controllers
                             {
                                 ProfileId = localProfile.ProfileId,
                                 Afm = localProfile.Afm,
-                                IsAuthorizedByAdmin = dbProfile.IsAuthorizedForUpdate || isDbUpToDate,
+                                IsAuthorizedByAdmin = isClient
+                                    ? (!isWaitingForDb && (dbProfile.IsAuthorizedForUpdate || isDbUpToDate))
+                                    : (dbProfile.IsAuthorizedForUpdate || isDbUpToDate),
                                 IsWaitingForDb = isWaitingForDb,
                                 NewVersion = new VersionDto
                                 {
@@ -1313,6 +1266,87 @@ namespace Tms.CentralManagement.Controllers
             }
 
             return sb.ToString();
+        }
+
+        private async Task<ClientProfile?> ResolveBestServerProfileAsync(int? customerId, LocalProfileDto localProfile)
+        {
+            if (customerId == null)
+            {
+                return null;
+            }
+
+            var nonClientProfiles = await _context.ClientProfiles
+                .Join(_context.Clients,
+                      p => p.ClientMachineId,
+                      c => c.Id,
+                      (p, c) => new { Profile = p, Client = c })
+                .Where(x => !x.Profile.IsPendingDelete &&
+                            x.Client.CustomerId == customerId &&
+                            x.Client.MachineRole != "Client")
+                .Select(x => new
+                {
+                    x.Profile,
+                    x.Client.LastCommunicationTime
+                })
+                .ToListAsync();
+
+            if (!nonClientProfiles.Any())
+            {
+                return null;
+            }
+
+            var matched = nonClientProfiles
+                .Where(x => string.Equals(x.Profile.ProfileId, localProfile.ProfileId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (!matched.Any() && !string.IsNullOrWhiteSpace(localProfile.DbName))
+            {
+                matched = nonClientProfiles
+                    .Where(x => !string.IsNullOrWhiteSpace(x.Profile.DbName) &&
+                                string.Equals(x.Profile.DbName, localProfile.DbName, StringComparison.OrdinalIgnoreCase) &&
+                                (string.IsNullOrWhiteSpace(localProfile.Afm) ||
+                                 string.Equals(x.Profile.Afm, localProfile.Afm, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+            }
+
+            if (!matched.Any())
+            {
+                return null;
+            }
+
+            return matched
+                .OrderByDescending(x => IsRealDbVersion(x.Profile.LastUpdatedDbVersion))
+                .ThenByDescending(x => int.TryParse(x.Profile.LastUpdatedDbVersion, out var scriptNum) ? scriptNum : -1)
+                .ThenByDescending(x => Version.TryParse(x.Profile.LastUpdatedDbVersion, out var ver) ? ver : new Version(0, 0, 0))
+                .ThenByDescending(x => x.Profile.LastUpdatedTime)
+                .ThenByDescending(x => x.LastCommunicationTime ?? DateTime.MinValue)
+                .Select(x => x.Profile)
+                .FirstOrDefault();
+        }
+
+        private static bool IsRealDbVersion(string? dbVer)
+        {
+            return !string.IsNullOrWhiteSpace(dbVer) && dbVer != "0" && dbVer != "0.0.0";
+        }
+
+        private static bool EvaluateClientDbUpToDate(string dbVerStr, Version latestParsed, List<SqlScript> allScriptsInRange)
+        {
+            if (Version.TryParse(dbVerStr, out var dbVer))
+            {
+                return dbVer >= latestParsed;
+            }
+
+            if (!allScriptsInRange.Any())
+            {
+                return true;
+            }
+
+            if (!IsRealDbVersion(dbVerStr))
+            {
+                return false;
+            }
+
+            return allScriptsInRange.All(s => IsScriptExecuted(s.Id, s.ScriptName, s.ScriptContent, dbVerStr));
         }
 
         private static bool IsNewerVersion(string? newVerStr, string? oldVerStr)

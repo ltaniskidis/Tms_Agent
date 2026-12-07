@@ -172,6 +172,7 @@ dotnet run -c Release --project Tms.CentralManagement --no-build
 ```
 
 > Για τη step-by-step διαδικασία δημοσίευσης στον **παραγωγικό Docker server (`hermes` / `https://tmsagent.cdgr.dev`)**, δες το [production_deploy_guide.md](production_deploy_guide.md).
+> Για σύνδεση παλαιότερων σταθμών (**Windows 7 SP1**) σε HTTPS (`TLS 1.2` & `ISRG Root X1`), δες το [win7_tls_setup_guide.md](win7_tls_setup_guide.md).
 
 ---
 

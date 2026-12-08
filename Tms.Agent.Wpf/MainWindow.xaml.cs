@@ -16,6 +16,7 @@ namespace Tms.Agent.Wpf
         private readonly System.Collections.Generic.HashSet<int> _dismissedBroadcastIds = new();
         private readonly System.Collections.Generic.HashSet<int> _activeBroadcastIds = new();
         private NotificationWindow? _activeUpdateNotificationWindow;
+        private Tms.Agent.Core.Services.UpdateNotificationKind _activeNotificationKind = Tms.Agent.Core.Services.UpdateNotificationKind.None;
 
         public MainWindow()
         {
@@ -35,59 +36,56 @@ namespace Tms.Agent.Wpf
                 vm.ApplyUserAuthentication(App.LoggedInUser, App.UserRole);
             }
 
-            vm.UpdateDetected += (companyName, versionNumber) =>
+            vm.UpdateNotificationRequested += plan =>
             {
                 System.Windows.Application.Current.Dispatcher.Invoke(() =>
                 {
+                    if (_activeUpdateNotificationWindow != null &&
+                        _activeUpdateNotificationWindow.IsVisible &&
+                        _activeNotificationKind == plan.Kind)
+                    {
+                        return;
+                    }
+
                     try { _activeUpdateNotificationWindow?.Close(); } catch { }
 
-                    var profile = vm.Profiles.FirstOrDefault(p => p.ProfileName == companyName);
-                    _activeUpdateNotificationWindow = new NotificationWindow(
-                        $"Νέα έκδοση ({versionNumber}) για '{companyName}'!",
-                        "Εγκεκριμένη αναβάθμιση. Πατήστε Εκτέλεση για να ξεκινήσει ο οδηγός εγκατάστασης.",
-                        "Εκτέλεση",
-                        "Διαθέσιμη Αναβάθμιση",
-                        "⚙️",
-                        "#10B981",
+                    var notificationWin = new NotificationWindow(
+                        plan.Title,
+                        plan.Message,
+                        plan.ButtonText,
+                        plan.HeaderText,
+                        plan.IconText,
+                        plan.AccentBrushHex,
                         () =>
                         {
-                            ShowWindow();
-                            vm.CurrentView = "Dashboard";
-                            if (profile != null && vm.UpdateProfileCommand.CanExecute(profile))
+                            if (!ShowWindow())
                             {
-                                vm.UpdateProfileCommand.Execute(profile);
+                                return;
+                            }
+
+                            vm.CurrentView = "Dashboard";
+                            if (!string.IsNullOrEmpty(plan.TargetProfileId))
+                            {
+                                var profile = vm.Profiles.FirstOrDefault(p => p.Profile.ProfileId == plan.TargetProfileId);
+                                if (profile != null && vm.UpdateProfileCommand.CanExecute(profile))
+                                {
+                                    vm.UpdateProfileCommand.Execute(profile);
+                                }
                             }
                         }
                     );
-                    _activeUpdateNotificationWindow.Show();
-                });
-            };
 
-            vm.OperatorClosePromptDetected += (companyName, versionNumber, duration) =>
-            {
-                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                {
-                    try { _activeUpdateNotificationWindow?.Close(); } catch { }
-
-                    var profile = vm.Profiles.FirstOrDefault(p => p.ProfileName == companyName);
-                    _activeUpdateNotificationWindow = new NotificationWindow(
-                        $"Εκκρεμεί εγκατάσταση (v{versionNumber}) για '{companyName}'!",
-                        "Παρακαλώ κλείστε το ERP (τιμολόγηση) και πατήστε Εκτέλεση για να ολοκληρωθεί η εγκατάσταση.",
-                        "Εκτέλεση",
-                        "Εκκρεμεί Εγκατάσταση",
-                        "⚠️",
-                        "#F59E0B",
-                        () =>
+                    _activeNotificationKind = plan.Kind;
+                    notificationWin.Closed += (s, ev) =>
+                    {
+                        if (ReferenceEquals(_activeUpdateNotificationWindow, notificationWin))
                         {
-                            ShowWindow();
-                            vm.CurrentView = "Dashboard";
-                            if (profile != null && vm.UpdateProfileCommand.CanExecute(profile))
-                            {
-                                vm.UpdateProfileCommand.Execute(profile);
-                            }
+                            _activeUpdateNotificationWindow = null;
+                            _activeNotificationKind = Tms.Agent.Core.Services.UpdateNotificationKind.None;
                         }
-                    );
-                    _activeUpdateNotificationWindow.Show();
+                    };
+                    _activeUpdateNotificationWindow = notificationWin;
+                    notificationWin.Show();
                 });
             };
 
@@ -251,7 +249,7 @@ namespace Tms.Agent.Wpf
             }
         }
 
-        private void ShowWindow()
+        private bool ShowWindow()
         {
             if (string.IsNullOrEmpty(App.LoggedInUser))
             {
@@ -268,7 +266,7 @@ namespace Tms.Agent.Wpf
                 }
                 else
                 {
-                    return;
+                    return false;
                 }
             }
             else
@@ -282,6 +280,7 @@ namespace Tms.Agent.Wpf
             Show();
             WindowState = WindowState.Normal;
             Activate();
+            return true;
         }
 
         private void CheckUpdates()

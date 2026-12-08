@@ -3251,6 +3251,27 @@ GO
         hasChanges = true;
     }
 
+    if (!context.Versions.Any(v => v.VersionNumber == "1.5.103"))
+    {
+        var systemReleaseVersion = new VersionInfo
+        {
+            VersionNumber = "1.5.103",
+            ReleaseDate = DateTime.UtcNow,
+            Description = "Αφορά: Client - Εμφάνιση του νέου παραθύρου ειδοποίησης (NotificationWindow) σε όλους τους σταθμούς (Server/Both & Client) ακόμα και όταν ο Agent τρέχει στο Tray, και κατάργηση της αυτόματης βίαιης διακοπής/αναβάθμισης του ERP χωρίς κλικ στο «Εκτέλεση».",
+            BinaryFileUrl = "/packages/app_1.5.103.zip",
+            SecurityCode = "clever2026",
+            IsActive = true,
+            IsCurrent = true,
+            TargetType = "System"
+        };
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Ο Agent εμφανίζει πλέον πάντα το νέο παράθυρο ειδοποίησης (NotificationWindow) με κουμπί «Εκτέλεση» για κάθε διαθέσιμη έκδοση ERP σε όλους τους ρόλους (Server/Both και Client), τόσο από το System Tray (--startup) όσο και με ανοιχτό το πάνελ." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Καταργήθηκε η αυτόματη σιωπηλή εκτέλεση αναβαθμίσεων ERP (χωρίς επιβεβαίωση) που τερμάτιζε απότομα το TIMOLOGISI.exe εν ώρα εργασίας· πλέον η αναβάθμιση ξεκινά μόνο όταν ο χρήστης πατήσει «Εκτέλεση»." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Αν πατηθεί «Εκτέλεση» σε Client σταθμό πριν ολοκληρωθεί η αναβάθμιση της βάσης από τον Server (Admin/Both), εμφανίζεται σαφές μήνυμα αναμονής και μόλις ολοκληρωθεί στον Server προβάλλεται αυτόματα νέα ειδοποίηση ετοιμότητας." });
+
+        context.Versions.Add(systemReleaseVersion);
+        hasChanges = true;
+    }
+
     // Ensure only the latest System version is marked as current
     var systemVersions = context.Versions.Local.Concat(context.Versions).Where(v => v.TargetType == "System").ToList();
     if (systemVersions.Any())

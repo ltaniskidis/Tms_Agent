@@ -599,6 +599,7 @@
                                                                 <MultiDataTrigger.Conditions>
                                                                     <Condition Binding="{Binding HasUpdate}" Value="True"/>
                                                                     <Condition Binding="{Binding IsAuthorizedByAdmin}" Value="False"/>
+                                                                    <Condition Binding="{Binding IsWaitingForDb}" Value="False"/>
                                                                     <Condition Binding="{Binding DataContext.IsAdmin, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/>
                                                                 </MultiDataTrigger.Conditions>
                                                                 <Setter Property="Visibility" Value="Visible"/>

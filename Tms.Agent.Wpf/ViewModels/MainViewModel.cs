@@ -47,8 +47,8 @@ namespace Tms.Agent.Wpf.ViewModels
         }
 
         private Window? _currentProgressWindow;
-        private readonly Dictionary<string, DateTime> _lastNotificationTimes = new();
-        private readonly Dictionary<string, DateTime> _lastOperatorPromptTimes = new();
+        private string? _lastUpdateNotificationKey;
+        private DateTime? _lastUpdateNotificationUtc;
         
         private bool _isSilentMode = false;
         public bool IsSilentMode { get => _isSilentMode; set => SetProperty(ref _isSilentMode, value); }
@@ -611,8 +611,7 @@ namespace Tms.Agent.Wpf.ViewModels
         public string WizardErrorMessage { get => _wizardErrorMessage; set => SetProperty(ref _wizardErrorMessage, value); }
 
         // Events
-        public event Action<string, string>? UpdateDetected;
-        public event Action<string, string, int>? OperatorClosePromptDetected;
+        public event Action<UpdateNotificationPlan>? UpdateNotificationRequested;
         public event Action<int, string, string>? BroadcastDetected;
 
         // Local User Management
@@ -909,6 +908,18 @@ namespace Tms.Agent.Wpf.ViewModels
                         "TMS Agent - Απαγόρευση Αναβάθμισης",
                         MessageBoxButton.OK,
                         MessageBoxImage.Warning);
+                    return;
+                }
+
+                if (p.IsWaitingForDb)
+                {
+                    StatusMessage = $"Αναμονή αναβάθμισης βάσης από Server/Admin για '{p.ProfileName}'...";
+                    System.Windows.MessageBox.Show(
+                        System.Windows.Application.Current.MainWindow,
+                        $"Η νέα έκδοση (v{p.AvailableVersion.VersionNumber}) για το προφίλ '{p.ProfileName}' είναι διαθέσιμη, αλλά πρέπει πρώτα να εκτελεστεί η αναβάθμιση της βάσης δεδομένων από τον Server (Admin/Both).\n\nΟ Agent ελέγχει αυτόματα κάθε 2 λεπτά και μόλις ολοκληρωθεί στον Server θα ενεργοποιηθεί η αναβάθμιση.",
+                        "TMS Agent - Αναμονή Βάσης από Server",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
                     return;
                 }
 
@@ -1863,31 +1874,6 @@ namespace Tms.Agent.Wpf.ViewModels
                         }
 
                         hasMonitoredUpdates = true;
-
-                        if (!update.IsAuthorizedByAdmin && !update.IsWaitingForDb)
-                        {
-                            bool shouldNotify = isNewUpdate;
-                            if (!shouldNotify)
-                            {
-                                if (_lastNotificationTimes.TryGetValue(p.Profile.ProfileId, out var lastTime))
-                                {
-                                    if (DateTime.UtcNow - lastTime >= TimeSpan.FromMinutes(30))
-                                    {
-                                        shouldNotify = true;
-                                    }
-                                }
-                                else
-                                {
-                                    shouldNotify = true;
-                                }
-                            }
-
-                            if (shouldNotify)
-                            {
-                                UpdateDetected?.Invoke(p.ProfileName, update.NewVersion.VersionNumber);
-                                _lastNotificationTimes[p.Profile.ProfileId] = DateTime.UtcNow;
-                            }
-                        }
                     }
                     else
                     {
@@ -1908,64 +1894,41 @@ namespace Tms.Agent.Wpf.ViewModels
                 }
             }
 
-            // Operator / Admin update notification logic
+            // Always show the rich NotificationWindow for pending updates (whether in Tray or open UI, across Admin/Both and Client)
+            // and never auto-run/kill TIMOLOGISI.exe silently; wait for user confirmation ("Εκτέλεση").
             if (!IsSelfUpgradePending)
             {
-                foreach (var p in Profiles.ToList())
-                {
-                    if (p.AvailableVersion != null && !p.IsWaitingForDb && !_upgradingProfileIds.Contains(p.Profile.ProfileId))
+                var candidates = Profiles
+                    .Where(p => p.AvailableVersion != null && !_upgradingProfileIds.Contains(p.Profile.ProfileId))
+                    .Select(p => new PendingUpdateCandidate
                     {
-                        // Admins (or anonymous tray) are notified. Operators are notified only if the update is authorized.
-                        // If IsSilentMode is true (user not logged in yet), we show the balloon to everyone so they know an update exists.
-                        bool isAuthorizedUser = IsSilentMode || IsAdmin || p.IsAuthorizedByAdmin;
-                        
-                        if (isAuthorizedUser)
-                        {
-                            bool shouldNotify = false;
-                            if (_lastOperatorPromptTimes.TryGetValue(p.Profile.ProfileId, out var lastTime))
-                            {
-                                if (DateTime.UtcNow - lastTime >= TimeSpan.FromMinutes(30))
-                                {
-                                    shouldNotify = true;
-                                }
-                            }
-                            else
-                            {
-                                shouldNotify = true;
-                            }
+                        ProfileId = p.Profile.ProfileId,
+                        ProfileName = p.ProfileName,
+                        VersionNumber = p.AvailableVersion!.VersionNumber,
+                        IsWaitingForDb = p.IsWaitingForDb,
+                        IsAuthorizedByAdmin = p.IsAuthorizedByAdmin
+                    })
+                    .ToList();
 
-                            if (shouldNotify)
-                            {
-                                _lastOperatorPromptTimes[p.Profile.ProfileId] = DateTime.UtcNow;
-                                
-                                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                                {
-                                    var mainWin = System.Windows.Application.Current.MainWindow as MainWindow;
-                                    mainWin?.ShowTrayBalloon(
-                                        "Διαθέσιμη Αναβάθμιση Εφαρμογής", 
-                                        $"Υπάρχει νέα έκδοση ({p.AvailableVersion.VersionNumber}) για '{p.ProfileName}'. Κάντε κλικ για εκτέλεση."
-                                    );
-                                    
-                                    // If the window is open (not silent), also show the slide-in Notification Window
-                                    if (!IsSilentMode)
-                                    {
-                                        OperatorClosePromptDetected?.Invoke(p.ProfileName, p.AvailableVersion.VersionNumber, 30000);
-                                    }
-                                });
-                            }
-                        }
-                    }
+                if (candidates.Count == 0)
+                {
+                    _lastUpdateNotificationKey = null;
+                    _lastUpdateNotificationUtc = null;
                 }
-            }
-
-            // Startup auto-execute logic (only if in silent mode)
-            if (!IsSelfUpgradePending && IsSilentMode)
-            {
-                foreach (var p in Profiles.ToList())
+                else
                 {
-                    if (p.AvailableVersion != null && p.IsAuthorizedByAdmin && !p.IsWaitingForDb && !_upgradingProfileIds.Contains(p.Profile.ProfileId))
+                    var nowUtc = DateTime.UtcNow;
+                    var plan = UpdateNotificationPlanner.BuildPlan(
+                        candidates,
+                        _lastUpdateNotificationKey,
+                        _lastUpdateNotificationUtc,
+                        nowUtc);
+
+                    if (plan != null)
                     {
-                        _ = RunSilentProfileUpgradeAsync(p);
+                        _lastUpdateNotificationKey = plan.NotificationKey;
+                        _lastUpdateNotificationUtc = nowUtc;
+                        UpdateNotificationRequested?.Invoke(plan);
                     }
                 }
             }
@@ -2320,8 +2283,9 @@ namespace Tms.Agent.Wpf.ViewModels
                     _upgradingProfileIds.Add(wrapper.Profile.ProfileId);
                 }
 
-                // Dry Run Preview for Database scripts
-                if (wrapper.AvailableVersion.Scripts != null && wrapper.AvailableVersion.Scripts.Any())
+                // Dry Run Preview for Database scripts (only for Server/Both machines that actually run SQL scripts)
+                if (!string.Equals(MachineRole, "Client", StringComparison.OrdinalIgnoreCase) &&
+                    wrapper.AvailableVersion.Scripts != null && wrapper.AvailableVersion.Scripts.Any())
                 {
                     var resolvedConnStr = wrapper.Profile.GetResolvedConnectionString();
                     var previewText = await _updateEngine.GenerateScriptPreviewAsync(resolvedConnStr, wrapper.AvailableVersion.Scripts);
@@ -2435,127 +2399,6 @@ namespace Tms.Agent.Wpf.ViewModels
             }
             IsWizardOpen = false;
             PendingUpdateWrapper = null;
-        }
-
-        private async Task RunSilentProfileUpgradesSequentiallyAsync()
-        {
-            foreach (var p in Profiles.ToList())
-            {
-                if (p.AvailableVersion != null && p.IsAuthorizedByAdmin && !p.IsWaitingForDb)
-                {
-                    await RunSilentProfileUpgradeAsync(p);
-                }
-            }
-        }
-
-        private async Task RunSilentProfileUpgradeAsync(ProfileUiWrapper wrapper)
-        {
-            if (wrapper == null || wrapper.AvailableVersion == null) return;
-
-            lock (_upgradingProfileIds)
-            {
-                if (_upgradingProfileIds.Contains(wrapper.Profile.ProfileId))
-                {
-                    return; // Already upgrading!
-                }
-                _upgradingProfileIds.Add(wrapper.Profile.ProfileId);
-            }
-
-            try
-            {
-                string profileName = wrapper.ProfileName;
-                string targetVersion = wrapper.AvailableVersion.VersionNumber;
-
-                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                {
-                    var mainWin = System.Windows.Application.Current.MainWindow as MainWindow;
-                    mainWin?.ShowTrayBalloon("TMS Agent - Αναβάθμιση Εφαρμογής", $"Έναρξη αυτόματης αναβάθμισης για την εταιρεία: {profileName} (v{targetVersion})...");
-                });
-
-                LogOutput = string.Empty;
-
-                var result = await Task.Run(async () =>
-                {
-                    return await _updateEngine.RunUpdateAsync(
-                        ServerUrl,
-                        _clientId,
-                        _machineName,
-                        MachineRole,
-                        ApiKey,
-                        wrapper.Profile,
-                        wrapper.AvailableVersion,
-                        logLine =>
-                        {
-                            if (logLine.Contains("Παρακαλώ περιμένετε, πραγματοποιείται αναβάθμιση στην εφαρμογή"))
-                            {
-                                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                                {
-                                    var mainWin = System.Windows.Application.Current.MainWindow as MainWindow;
-                                    mainWin?.ShowTrayBalloon("TMS Agent - Αναβάθμιση σε εξέλιξη", "Παρακαλώ περιμένετε, πραγματοποιείται αναβάθμιση στην εφαρμογή.", System.Windows.Forms.ToolTipIcon.Warning);
-                                });
-                            }
-
-                            System.Diagnostics.Debug.WriteLine(logLine);
-                            System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                            {
-                                LogOutput += logLine + "\n";
-                            });
-                            
-                            // Show balloon notifications for major milestones
-                            if (logLine.Contains("SQL scripts"))
-                            {
-                                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                                {
-                                    var mainWin = System.Windows.Application.Current.MainWindow as MainWindow;
-                                    mainWin?.ShowTrayBalloon("TMS Agent - Βάση Δεδομένων", $"Εκτέλεση SQL scripts για την εταιρεία: {profileName}...");
-                                });
-                            }
-                            else if (logLine.Contains("Λήψη εκτελέσιμου"))
-                            {
-                                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                                {
-                                    var mainWin = System.Windows.Application.Current.MainWindow as MainWindow;
-                                    mainWin?.ShowTrayBalloon("TMS Agent - Λήψη Αρχείων", $"Λήψη νέων αρχείων της εφαρμογής για την εταιρεία: {profileName}...");
-                                });
-                            }
-                        }
-                    );
-                });
-
-                bool success = result.Success;
-
-                System.Windows.Application.Current.Dispatcher.Invoke(() =>
-                {
-                    var mainWin = System.Windows.Application.Current.MainWindow as MainWindow;
-                    if (success)
-                    {
-                        wrapper.Status = "Ενημερώθηκε!";
-                        wrapper.AvailableVersion = null;
-                        wrapper.IsAuthorizedByAdmin = false;
-                        wrapper.RefreshProperties();
-                        StatusMessage = $"Η αναβάθμιση του προφίλ '{wrapper.ProfileName}' ολοκληρώθηκε.";
-                        
-                        _profileManager.SaveProfiles(Profiles.Select(p => p.Profile).ToList());
-
-                        mainWin?.ShowTrayBalloon("TMS Agent - Επιτυχία", $"Η αναβάθμιση της εταιρείας {profileName} ολοκληρώθηκε με επιτυχία!");
-                    }
-                    else
-                    {
-                        wrapper.Status = "Αποτυχία ενημέρωσης";
-                        StatusMessage = $"Η αναβάθμιση του προφίλ '{wrapper.ProfileName}' απέτυχε. Δείτε τα logs.";
-                        
-                        string errorMsg = !string.IsNullOrEmpty(result.ErrorMessage) ? result.ErrorMessage : "Σφάλμα κατά την αναβάθμιση.";
-                        mainWin?.ShowTrayBalloon("TMS Agent - Αποτυχία", $"Η αναβάθμιση της εταιρείας {profileName} απέτυχε: {errorMsg}", System.Windows.Forms.ToolTipIcon.Error);
-                    }
-                });
-            }
-            finally
-            {
-                lock (_upgradingProfileIds)
-                {
-                    _upgradingProfileIds.Remove(wrapper.Profile.ProfileId);
-                }
-            }
         }
 
         // Local User Management Helper Methods

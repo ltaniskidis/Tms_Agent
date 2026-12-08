@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
 using Tms.CentralManagement.Data;
+using Tms.CentralManagement.Services;
 
 using Microsoft.Extensions.Logging;
 
@@ -28,6 +29,8 @@ namespace Tms.CentralManagement.Pages
         public List<Customer> Customers { get; set; } = new();
 
         public string CurrentSystemVersion { get; set; } = "1.5.0";
+        public string LatestErpVersion { get; set; } = string.Empty;
+        public Dictionary<int, CustomerErpStatusSummary> CustomerErpStatuses { get; set; } = new();
 
         [TempData]
         public string SuccessMessage { get; set; } = string.Empty;
@@ -61,6 +64,18 @@ namespace Tms.CentralManagement.Pages
                 .Where(v => v.TargetType == "System" && v.IsCurrent)
                 .FirstOrDefaultAsync();
             CurrentSystemVersion = currentSystemVersionObj?.VersionNumber ?? "1.5.0";
+
+            var programVersions = await _context.Versions
+                .Where(v => v.IsActive && v.TargetType == "Program")
+                .ToListAsync();
+            var latestErpObj = CustomerErpStatusHelper.ResolveLatestActiveErpVersion(programVersions);
+            LatestErpVersion = latestErpObj?.VersionNumber ?? string.Empty;
+
+            CustomerErpStatuses = new Dictionary<int, CustomerErpStatusSummary>();
+            foreach (var customer in Customers)
+            {
+                CustomerErpStatuses[customer.Id] = CustomerErpStatusHelper.EvaluateCustomer(customer, LatestErpVersion);
+            }
         }
 
         public async Task<IActionResult> OnPostCreateClientAsync(string machineName, string machineRole)

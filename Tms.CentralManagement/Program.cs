@@ -3272,6 +3272,27 @@ GO
         hasChanges = true;
     }
 
+    if (!context.Versions.Any(v => v.VersionNumber == "1.5.104"))
+    {
+        var systemReleaseVersion = new VersionInfo
+        {
+            VersionNumber = "1.5.104",
+            ReleaseDate = DateTime.UtcNow,
+            Description = "Αφορά: Server - Δυναμικός χρωματισμός επωνυμίας πελάτη (πράσινο / πορτοκαλί / κόκκινο) στη Διαχείριση Πελατών βάσει της προόδου αναβάθμισης ERP σε όλους τους υπολογιστές και τις εταιρίες του.",
+            BinaryFileUrl = "/packages/app_1.5.104.zip",
+            SecurityCode = "clever2026",
+            IsActive = true,
+            IsCurrent = true,
+            TargetType = "System"
+        };
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Στη σελίδα Διαχείριση Πελατών (Clients.cshtml), η κεφαλίδα/τίτλος κάθε πελάτη βάφεται με πράσινο φόντο όταν όλοι οι υπολογιστές του έχουν κατεβάσει την τελευταία έκδοση ERP για όλες τις εταιρίες τους." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Εμφανίζεται πορτοκαλί φόντο όταν υπάρχει μερική ενημέρωση (κάποιος υπολογιστής ή εταιρία υπολείπεται) και κόκκινο φόντο όταν κανένας υπολογιστής δεν έχει κατεβάσει ακόμη την τελευταία έκδοση ERP." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Προστέθηκε το badge ERP X.Y.Z (Ενημερωμένα/Σύνολο) με αναλυτικό tooltip στην κεφαλίδα πελάτη και unit tests (CustomerErpStatusHelperTests)." });
+
+        context.Versions.Add(systemReleaseVersion);
+        hasChanges = true;
+    }
+
     // Ensure only the latest System version is marked as current
     var systemVersions = context.Versions.Local.Concat(context.Versions).Where(v => v.TargetType == "System").ToList();
     if (systemVersions.Any())

@@ -53,7 +53,7 @@
 * `PublishAndSetup\app_1.5.103.zip`
 * `Tms.CentralManagement\wwwroot\packages\app_1.5.103.zip`
 
-Αν άλλαξε και ο Agent (Client), τρέξε επίσης για να ενημερωθεί το αυτόνομο Setup:
+Αν άλλαξε και ο Agent (Client), τρέξε επίσης για να ενημερωθεί το αυτόνομο Setup (τόσο ο φάκελος `AgentSetup\` όσο και το μονό εκτελέσιμο `TmsAgentSetup_vX.Y.Z.exe`):
 ```powershell
 .\publish-agent-setup.ps1
 ```

@@ -30,9 +30,11 @@ description: >-
 4. **Ρόλος `Client` vs `Server`/`Both`:**
    * `Client` δεν εκτελεί SQL scripts (ούτε SQL script preview στον Wizard) και δεν διαβάζει τοπικά τη βάση.
    * Για εκτέλεση SQL scripts από τερματικό, το μηχάνημα πρέπει να έχει ρόλο `Both` ή `SqlServer` με πρόσβαση στη θύρα `1433`.
-5. **Ασφάλεια & Λογαριασμοί:**
+5. **Ασφάλεια, Central Dashboard & Setup Installer:**
    * Οι κωδικοί SQL μασκάρονται στα UI πεδία (`PasswordBox` / `MaskedEditConnectionString`) και logs (`LocalProfile.MaskConnectionStringPassword`) για μη-`Owner` χρήστες.
    * Κάθε νέο μηχάνημα συγχρονίζει αυτόματα τους `admin` / `tmsuser`.
+   * Στη σελίδα **Διαχείριση Πελατών** (`Clients.cshtml`), η κεφαλίδα κάθε πελάτη χρωματίζεται δυναμικά μέσω `CustomerErpStatusHelper` (Πράσινο = όλοι οι υπολογιστές/εταιρίες ενημερωμένοι, Πορτοκαλί = μερική ενημέρωση, Κόκκινο = κανένας).
+   * Το `.\publish-agent-setup.ps1` παράγει τόσο το `PublishAndSetup\AgentSetup\` όσο και το αυτόνομο μονό εκτελέσιμο **`PublishAndSetup\TmsAgentSetup_vX.Y.Z.exe`** (`AgentInstallHelper.CopyAgentFilesForInstall`).
 
 ---
 
@@ -42,7 +44,7 @@ description: >-
 
 ```powershell
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
-dotnet test Tms.Agent.Tests\Tms.Agent.Tests.csproj --no-restore --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false -m:1 --filter "FullyQualifiedName~UpdateNotificationPlannerTests|FullyQualifiedName~UpdatesControllerClientSyncTests|FullyQualifiedName~LocalProfileMaskingTests|FullyQualifiedName~ServerUrlValidatorTests"
+dotnet test Tms.Agent.Tests\Tms.Agent.Tests.csproj --no-restore --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false -m:1 --filter "FullyQualifiedName~AgentInstallHelperTests|FullyQualifiedName~CustomerErpStatusHelperTests|FullyQualifiedName~UpdateNotificationPlannerTests|FullyQualifiedName~UpdatesControllerClientSyncTests|FullyQualifiedName~LocalProfileMaskingTests|FullyQualifiedName~ServerUrlValidatorTests"
 dotnet build Tms.Agent.Wpf\Tms.Agent.Wpf.csproj -c Release --no-restore --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false -m:1
 dotnet build Tms.CentralManagement\Tms.CentralManagement.csproj -c Release --no-restore --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false -m:1
 ```
@@ -62,7 +64,7 @@ dotnet build Tms.CentralManagement\Tms.CentralManagement.csproj -c Release --no-
 2. **Πακετάρισμα:**
    ```powershell
    .\publish-update.ps1 -Version X.Y.Z -ScopeChoice 2   # 1=Server, 2=Client, 3=Server & Client
-   .\publish-agent-setup.ps1                           # Υποχρεωτικό όταν αλλάζει ο WPF Agent
+   .\publish-agent-setup.ps1                           # Υποχρεωτικό: ενημερώνει AgentSetup/ & TmsAgentSetup_vX.Y.Z.exe
    ```
    *(Για αποφυγή file locks στο `OneDrive`, το `publish-update.ps1` χρησιμοποιεί `C:\TmsTempUpdate`.)*
 3. **Git Commit & Push (μόνο κώδικας & τεκμηρίωση):**

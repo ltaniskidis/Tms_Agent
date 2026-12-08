@@ -110,30 +110,9 @@ public partial class App : System.Windows.Application
 
                 // Setup installation folder
                 string targetFolder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "TmsAgent");
-                string targetExe = System.IO.Path.Combine(targetFolder, "Tms.Agent.Wpf.exe");
+                string targetExe = System.IO.Path.Combine(targetFolder, AgentInstallHelper.InstalledExeName);
 
-                if (!System.IO.Directory.Exists(targetFolder))
-                {
-                    System.IO.Directory.CreateDirectory(targetFolder);
-                }
-
-                // Copy all files from source folder to target folder (including native libraries)
-                string sourceFolder = System.IO.Path.GetDirectoryName(sourceExe) ?? string.Empty;
-                if (!string.IsNullOrEmpty(sourceFolder))
-                {
-                    foreach (var file in System.IO.Directory.GetFiles(sourceFolder))
-                    {
-                        try
-                        {
-                            string destFile = System.IO.Path.Combine(targetFolder, System.IO.Path.GetFileName(file));
-                            System.IO.File.Copy(file, destFile, true);
-                        }
-                        catch (Exception ex)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"Failed to copy file '{file}': {ex.Message}");
-                        }
-                    }
-                }
+                AgentInstallHelper.CopyAgentFilesForInstall(sourceExe, targetFolder);
 
                 // Register Startup tasks pointing to the target
                 RegisterStartupTask(targetExe);

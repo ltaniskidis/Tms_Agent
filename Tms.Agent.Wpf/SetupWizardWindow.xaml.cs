@@ -282,24 +282,7 @@ namespace Tms.Agent.Wpf
                         try
                         {
                             // Try to install directly (in case we already have admin privileges)
-                            if (!Directory.Exists(targetFolder))
-                            {
-                                Directory.CreateDirectory(targetFolder);
-                            }
-
-                            // Copy all files in the directory (including native libraries and pdb/txt files)
-                            foreach (var file in Directory.GetFiles(currentFolder))
-                            {
-                                try
-                                {
-                                    string destFile = Path.Combine(targetFolder, Path.GetFileName(file));
-                                    File.Copy(file, destFile, true);
-                                }
-                                catch (Exception ex)
-                                {
-                                    System.Diagnostics.Debug.WriteLine($"Failed to copy file '{file}': {ex.Message}");
-                                }
-                            }
+                            AgentInstallHelper.CopyAgentFilesForInstall(currentExe, targetFolder);
 
                             // Save client details
                             var appDataPath = PathHelper.GetAgentDataFolder();

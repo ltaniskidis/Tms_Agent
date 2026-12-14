@@ -2,20 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
 using Tms.CentralManagement.Data;
+using Tms.CentralManagement.Services;
 
 namespace Tms.CentralManagement.Pages
 {
     public class ErpChangelogModel : PageModel
     {
         private readonly CentralDbContext _context;
+        private readonly VersionMetadataCache _metadataCache;
+        private readonly IWebHostEnvironment _env;
 
-        public ErpChangelogModel(CentralDbContext context)
+        public ErpChangelogModel(CentralDbContext context, VersionMetadataCache metadataCache, IWebHostEnvironment env)
         {
             _context = context;
+            _metadataCache = metadataCache;
+            _env = env;
         }
 
         public IList<VersionInfo> Versions { get; set; } = default!;
@@ -135,10 +141,12 @@ namespace Tms.CentralManagement.Pages
                 version.Scripts.Clear();
                 if (!string.IsNullOrWhiteSpace(ScriptContent))
                 {
+                    var safeScriptName = string.IsNullOrWhiteSpace(ScriptName) ? "01_update.sql" : ScriptName.Trim();
                     version.Scripts.Add(new SqlScript
                     {
-                        ScriptName = string.IsNullOrWhiteSpace(ScriptName) ? "01_update.sql" : ScriptName.Trim(),
+                        ScriptName = safeScriptName,
                         ScriptContent = ScriptContent,
+                        LastScriptIdentifier = ScriptStorageService.ExtractLastScriptIdentifier(safeScriptName, ScriptContent),
                         SequenceOrder = 1
                     });
                 }
@@ -170,10 +178,12 @@ namespace Tms.CentralManagement.Pages
 
                 if (!string.IsNullOrWhiteSpace(ScriptContent))
                 {
+                    var safeScriptName = string.IsNullOrWhiteSpace(ScriptName) ? "01_update.sql" : ScriptName.Trim();
                     version.Scripts.Add(new SqlScript
                     {
-                        ScriptName = string.IsNullOrWhiteSpace(ScriptName) ? "01_update.sql" : ScriptName.Trim(),
+                        ScriptName = safeScriptName,
                         ScriptContent = ScriptContent,
+                        LastScriptIdentifier = ScriptStorageService.ExtractLastScriptIdentifier(safeScriptName, ScriptContent),
                         SequenceOrder = 1
                     });
                 }
@@ -182,6 +192,18 @@ namespace Tms.CentralManagement.Pages
             }
 
             await _context.SaveChangesAsync();
+
+            if (version.Scripts.Count > 0)
+            {
+                foreach (var script in version.Scripts)
+                {
+                    script.ScriptFileUrl = ScriptStorageService.EnsureScriptFileOnDisk(
+                        script.Id, script.ScriptName, script.ScriptContent, _env, overwrite: true);
+                }
+                await _context.SaveChangesAsync();
+            }
+
+            _metadataCache.Invalidate();
             return RedirectToPage("ErpChangelog");
         }
 
@@ -192,6 +214,7 @@ namespace Tms.CentralManagement.Pages
             {
                 version.IsActive = !version.IsActive;
                 await _context.SaveChangesAsync();
+                _metadataCache.Invalidate();
             }
             return RedirectToPage("ErpChangelog");
         }
@@ -207,6 +230,7 @@ namespace Tms.CentralManagement.Pages
             {
                 _context.Versions.Remove(version);
                 await _context.SaveChangesAsync();
+                _metadataCache.Invalidate();
             }
             return RedirectToPage("ErpChangelog");
         }

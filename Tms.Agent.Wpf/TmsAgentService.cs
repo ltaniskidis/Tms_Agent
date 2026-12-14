@@ -304,10 +304,11 @@ namespace Tms.Agent.Wpf
                     catch { }
                 }
 
-                // Poll every 2 minutes
+                // Poll every ~2 minutes with random jitter to prevent synchronized thundering-herd spikes
                 try
                 {
-                    await Task.Delay(TimeSpan.FromMinutes(2), cancellationToken);
+                    var jitterDelay = TimeSpan.FromSeconds(105 + Random.Shared.Next(0, 31));
+                    await Task.Delay(jitterDelay, cancellationToken);
                 }
                 catch (TaskCanceledException)
                 {

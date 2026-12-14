@@ -13,6 +13,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.AspNetCore.Hosting;
+using Tms.CentralManagement.Services;
 
 namespace Tms.CentralManagement.Controllers
 {
@@ -23,25 +26,32 @@ namespace Tms.CentralManagement.Controllers
         private readonly CentralDbContext _context;
         private readonly IConfiguration _configuration;
         private readonly ILogger<UpdatesController> _logger;
-        private readonly Tms.CentralManagement.Services.IServerUrlValidator _urlValidator;
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _scriptIdentCache = new();
+        private readonly IServerUrlValidator _urlValidator;
+        private readonly VersionMetadataCache _metadataCache;
+        private readonly IWebHostEnvironment? _env;
 
-        public UpdatesController(CentralDbContext context, IConfiguration configuration, ILogger<UpdatesController> logger, Tms.CentralManagement.Services.IServerUrlValidator urlValidator)
+        public UpdatesController(
+            CentralDbContext context,
+            IConfiguration configuration,
+            ILogger<UpdatesController> logger,
+            IServerUrlValidator urlValidator,
+            VersionMetadataCache? metadataCache = null,
+            IWebHostEnvironment? env = null)
         {
             _context = context;
             _configuration = configuration;
             _logger = logger;
             _urlValidator = urlValidator;
+            _metadataCache = metadataCache ?? new VersionMetadataCache(new MemoryCache(new MemoryCacheOptions()));
+            _env = env;
         }
 
         // 0. Health / Connectivity Ping endpoint
         [HttpGet("ping")]
         public async Task<IActionResult> Ping()
         {
-            var ver = await _context.Versions
-                .Where(v => v.TargetType == "System" && v.IsCurrent)
-                .Select(v => v.VersionNumber)
-                .FirstOrDefaultAsync() ?? "1.5.0";
+            var sys = await _metadataCache.GetCurrentSystemVersionAsync(_context);
+            var ver = sys.VersionNumber ?? "1.5.0";
 
             return Ok(new
             {
@@ -50,6 +60,84 @@ namespace Tms.CentralManagement.Controllers
                 version = ver,
                 timestamp = DateTime.UtcNow
             });
+        }
+
+        // Lightweight endpoint to check monitored database names without pulling update payloads
+        [HttpGet("monitored-dbs")]
+        public async Task<IActionResult> GetMonitoredDatabases([FromQuery] string apiKey)
+        {
+            if (string.IsNullOrEmpty(apiKey))
+            {
+                return Unauthorized("API Key is required.");
+            }
+
+            var client = await _context.Clients
+                .AsNoTracking()
+                .Where(c => c.ApiKey == apiKey || (c.TestApiKey != null && c.TestApiKey == apiKey))
+                .Select(c => new { c.Id })
+                .FirstOrDefaultAsync();
+
+            if (client == null)
+            {
+                return Unauthorized("Invalid API Key.");
+            }
+
+            var monitored = await _context.ClientDatabases
+                .AsNoTracking()
+                .Where(d => d.ClientMachineId == client.Id && d.IsMonitored && d.DatabaseName != null)
+                .Select(d => d.DatabaseName!)
+                .ToListAsync();
+
+            return Ok(monitored);
+        }
+
+        // Streaming script download endpoint (serves static file from disk when available, fallback to DB once)
+        [HttpGet("scripts/{id:int}")]
+        public async Task<IActionResult> DownloadScript(int id)
+        {
+            var scriptMeta = await _context.SqlScripts
+                .AsNoTracking()
+                .Where(s => s.Id == id)
+                .Select(s => new { s.Id, s.ScriptName })
+                .FirstOrDefaultAsync();
+
+            if (scriptMeta == null)
+            {
+                return NotFound();
+            }
+
+            var physicalPath = ScriptStorageService.TryGetExistingPhysicalPath(scriptMeta.Id, scriptMeta.ScriptName, _env);
+            if (physicalPath != null)
+            {
+                return PhysicalFile(physicalPath, "text/plain; charset=utf-8");
+            }
+
+            var content = await _context.SqlScripts
+                .AsNoTracking()
+                .Where(s => s.Id == id)
+                .Select(s => s.ScriptContent)
+                .FirstOrDefaultAsync();
+
+            if (content == null)
+            {
+                return NotFound();
+            }
+
+            try
+            {
+                ScriptStorageService.EnsureScriptFileOnDisk(scriptMeta.Id, scriptMeta.ScriptName, content, _env);
+                var createdPath = ScriptStorageService.TryGetExistingPhysicalPath(scriptMeta.Id, scriptMeta.ScriptName, _env);
+                if (createdPath != null)
+                {
+                    return PhysicalFile(createdPath, "text/plain; charset=utf-8");
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not persist script {ScriptId} to disk; streaming from DB.", id);
+            }
+
+            return Content(content, "text/plain", Encoding.UTF8);
         }
 
         // Live URL validation endpoint
@@ -152,11 +240,9 @@ namespace Tms.CentralManagement.Controllers
             response.IsUpgradeAllowed = client.IsUpgradeEnabled;
             response.StartWithWindows = client.StartWithWindows;
 
-            var currentSystemVersionObj = await _context.Versions
-                .Where(v => v.TargetType == "System" && v.IsCurrent)
-                .FirstOrDefaultAsync();
-            response.CurrentSystemVersion = currentSystemVersionObj?.VersionNumber ?? "1.5.0";
-            response.SystemBinaryUrl = currentSystemVersionObj?.BinaryFileUrl ?? string.Empty;
+            var currentSystemVersionObj = await _metadataCache.GetCurrentSystemVersionAsync(_context);
+            response.CurrentSystemVersion = currentSystemVersionObj.VersionNumber;
+            response.SystemBinaryUrl = currentSystemVersionObj.BinaryFileUrl;
 
             // Sync users
             response.LocalUsers = client.LocalUsers.Select(u => new AgentUserDto
@@ -167,25 +253,23 @@ namespace Tms.CentralManagement.Controllers
             }).ToList();
 
             // Inject console users that have Scope 'Agent' or 'Both'
-            var consoleSyncedUsers = await _context.ConsoleUsers
-                .Where(u => u.Scope == "Agent" || u.Scope == "Both")
-                .ToListAsync();
+            var consoleSyncedUsers = await _metadataCache.GetAgentConsoleUsersAsync(_context);
 
             foreach (var cu in consoleSyncedUsers)
             {
                 var existing = response.LocalUsers.FirstOrDefault(u => u.Username.Equals(cu.Username, StringComparison.OrdinalIgnoreCase));
                 if (existing != null)
                 {
-                    existing.Password = cu.PasswordHash;
-                    existing.Role = cu.Username.Equals("owner", StringComparison.OrdinalIgnoreCase) ? "Owner" : (cu.Role == "SuperAdmin" ? "Admin" : "Operator");
+                    existing.Password = cu.Password;
+                    existing.Role = cu.Role;
                 }
                 else
                 {
                     response.LocalUsers.Add(new AgentUserDto
                     {
                         Username = cu.Username,
-                        Password = cu.PasswordHash,
-                        Role = cu.Username.Equals("owner", StringComparison.OrdinalIgnoreCase) ? "Owner" : (cu.Role == "SuperAdmin" ? "Admin" : "Operator")
+                        Password = cu.Password,
+                        Role = cu.Role
                     });
                 }
             }
@@ -210,20 +294,33 @@ namespace Tms.CentralManagement.Controllers
 
             response.MonitoredDatabaseNames = new List<string>();
 
-            var allActiveVersions = await _context.Versions
-                .Include(v => v.ReleaseNotes)
-                .Where(v => v.IsActive && v.TargetType == "Program")
-                .ToListAsync();
+            var allActiveVersions = await _metadataCache.GetActiveProgramVersionsAsync(_context);
+            var latestUpdate = allActiveVersions.FirstOrDefault();
+            var latestProgramVersionObj = allActiveVersions.FirstOrDefault(v => !string.IsNullOrEmpty(v.BinaryFileUrl));
+
+            List<ServerProfileCandidate>? customerServerProfiles = null;
+            if (isClient && client.CustomerId != null)
+            {
+                customerServerProfiles = await LoadCustomerServerProfilesAsync(client.CustomerId.Value);
+            }
+
+            bool supportsScriptUrl = Version.TryParse(request.AgentVersion, out var parsedReqAgentVer) &&
+                                     parsedReqAgentVer >= new Version(1, 5, 105);
+            bool hasPendingAgentSelfUpgrade = !string.IsNullOrEmpty(response.SystemBinaryUrl) &&
+                                              !string.Equals(response.CurrentSystemVersion, request.AgentVersion, StringComparison.OrdinalIgnoreCase);
+
+            var requestedProfiles = request.Profiles ?? new List<LocalProfileDto>();
+            var pendingInlineScriptRequests = new List<(ProfileUpdateDto UpdateDto, List<CachedScriptMeta> Scripts)>();
 
             // 1. Process client reported profiles
-            foreach (var localProfile in request.Profiles)
+            foreach (var localProfile in requestedProfiles)
             {
                 var dbProfile = client.Profiles.FirstOrDefault(p => p.ProfileId == localProfile.ProfileId);
                 
                 string dbVerStr = dbProfile?.LastUpdatedDbVersion ?? "0";
-                if (isClient)
+                if (isClient && customerServerProfiles != null)
                 {
-                    var serverProfile = await ResolveBestServerProfileAsync(client.CustomerId, localProfile);
+                    var serverProfile = ResolveBestServerProfile(customerServerProfiles, localProfile);
                     if (serverProfile != null && !string.IsNullOrEmpty(serverProfile.LastUpdatedDbVersion))
                     {
                         dbVerStr = serverProfile.LastUpdatedDbVersion;
@@ -364,45 +461,25 @@ namespace Tms.CentralManagement.Controllers
                         }
                     }
 
-                    var latestVersionObj = allActiveVersions
-                        .Select(v => new { VersionInfo = v, Parsed = Version.TryParse(v.VersionNumber, out var ver) ? ver : new Version(0, 0, 0) })
-                        .OrderByDescending(x => x.Parsed)
-                        .FirstOrDefault();
-
-                    var latestProgramVersionObj = allActiveVersions
-                        .Where(v => !string.IsNullOrEmpty(v.BinaryFileUrl))
-                        .Select(v => new { VersionInfo = v, Parsed = Version.TryParse(v.VersionNumber, out var ver) ? ver : new Version(0, 0, 0) })
-                        .OrderByDescending(x => x.Parsed)
-                        .FirstOrDefault();
-
-                    if (latestVersionObj != null)
+                    if (latestUpdate != null)
                     {
-                        var latestParsed = latestVersionObj.Parsed;
-                        var latestUpdate = latestVersionObj.VersionInfo;
+                        var latestParsed = latestUpdate.ParsedVersion;
+                        var latestProgParsed = latestProgramVersionObj?.ParsedVersion ?? new Version(0, 0, 0);
+                        var latestProgUrl = latestProgramVersionObj?.BinaryFileUrl ?? string.Empty;
 
-                        var latestProgParsed = latestProgramVersionObj?.Parsed ?? new Version(0, 0, 0);
-                        var latestProgUrl = latestProgramVersionObj?.VersionInfo?.BinaryFileUrl ?? string.Empty;
-
-                        // Check if any script exists in versions newer than currentDbVer up to latestParsed
-                        var versionsInRangeObj = allActiveVersions
-                            .Select(v => new { v.Id, VersionString = v.VersionNumber, Parsed = Version.TryParse(v.VersionNumber, out var ver) ? ver : new Version(0, 0, 0) })
-                            .Where(x => x.Parsed > currentDbVer && x.Parsed <= latestParsed)
+                        // Collect lightweight script metadata from cached versions in range (never loads ScriptContent!)
+                        var versionsInRange = allActiveVersions
+                            .Where(v => v.ParsedVersion > currentDbVer && v.ParsedVersion <= latestParsed)
+                            .OrderBy(v => v.ParsedVersion)
                             .ToList();
-                        
-                        var versionsInRangeIds = versionsInRangeObj.Select(x => x.Id).ToList();
 
-                        List<SqlScript> allScriptsInRange = new List<SqlScript>();
-                        if (versionsInRangeIds.Any())
-                        {
-                            allScriptsInRange = await _context.SqlScripts
-                                .Where(s => versionsInRangeIds.Contains(s.VersionInfoId))
-                                .ToListAsync();
-                        }
+                        var allScriptsInRange = versionsInRange
+                            .SelectMany(v => v.Scripts.OrderBy(s => s.SequenceOrder))
+                            .ToList();
 
-                        // Filter out already executed scripts using script identifier matching
                         string clientDbVersionStr = localProfile.CurrentDbVersion ?? localProfile.CurrentVersion ?? string.Empty;
                         var pendingScripts = allScriptsInRange
-                            .Where(s => !IsScriptExecuted(s.Id, s.ScriptName, s.ScriptContent, clientDbVersionStr))
+                            .Where(s => !IsScriptExecuted(s.LastScriptIdentifier, s.ScriptName, clientDbVersionStr))
                             .ToList();
 
                         bool hasPendingScripts = pendingScripts.Any();
@@ -420,7 +497,7 @@ namespace Tms.CentralManagement.Controllers
                         else
                         {
                             bool isAlreadyUpdated = !string.IsNullOrEmpty(dbProfile.LastUpdatedVersion) && 
-                                                    !IsNewerVersion(latestVersionObj.VersionInfo.VersionNumber, dbProfile.LastUpdatedVersion) &&
+                                                    !IsNewerVersion(latestUpdate.VersionNumber, dbProfile.LastUpdatedVersion) &&
                                                     dbProfile.LastUpdateStatus != "Failed";
 
                             if (isAlreadyUpdated && !dbProfile.IsAuthorizedForUpdate)
@@ -437,27 +514,21 @@ namespace Tms.CentralManagement.Controllers
                         {
                             bool isWaitingForDb = isClient && !isDbUpToDate;
 
-                            // Build the scripts list, including all scripts from versions > currentDbVer up to latestParsed, ordered by version and then sequence order
-                            var sortedScripts = allScriptsInRange
-                                .Select(s => new 
-                                { 
-                                    Script = s, 
-                                    VerParsed = Version.TryParse(
-                                        versionsInRangeObj.FirstOrDefault(v => v.Id == s.VersionInfoId)?.VersionString ?? "0.0.0", 
-                                        out var ver) ? ver : new Version(0, 0, 0) 
-                                })
-                                .OrderBy(x => x.VerParsed)
-                                .ThenBy(x => x.Script.SequenceOrder)
-                                .Select(x => new ScriptDto
-                                {
-                                    Id = x.Script.Id,
-                                    ScriptName = x.Script.ScriptName,
-                                    ScriptContent = x.Script.ScriptContent,
-                                    SequenceOrder = x.Script.SequenceOrder
-                                })
-                                .ToList();
+                            // Client workstations never run SQL scripts; send an empty script list to avoid unnecessary payload.
+                            var sortedScripts = isClient
+                                ? new List<ScriptDto>()
+                                : pendingScripts
+                                    .Select(s => new ScriptDto
+                                    {
+                                        Id = s.Id,
+                                        ScriptName = s.ScriptName,
+                                        ScriptContent = string.Empty,
+                                        ScriptFileUrl = s.ScriptFileUrl,
+                                        SequenceOrder = s.SequenceOrder
+                                    })
+                                    .ToList();
 
-                            response.Updates.Add(new ProfileUpdateDto
+                            var updateDto = new ProfileUpdateDto
                             {
                                 ProfileId = localProfile.ProfileId,
                                 Afm = localProfile.Afm,
@@ -473,17 +544,51 @@ namespace Tms.CentralManagement.Controllers
                                     Description = latestUpdate.Description,
                                     BinaryFileUrl = (currentProgVer >= latestProgParsed) ? string.Empty : latestProgUrl,
                                     SecurityCode = latestUpdate.SecurityCode,
-                                    ReleaseNotes = latestUpdate.ReleaseNotes.Select(rn => rn.NotesContent).ToList(),
+                                    ReleaseNotes = latestUpdate.ReleaseNotes,
                                     Scripts = sortedScripts
                                 }
-                            });
+                            };
+
+                            if (!isClient && !supportsScriptUrl && !hasPendingAgentSelfUpgrade && pendingScripts.Count > 0)
+                            {
+                                pendingInlineScriptRequests.Add((updateDto, pendingScripts));
+                            }
+
+                            response.Updates.Add(updateDto);
+                        }
+                    }
+                }
+            }
+
+            // Legacy compatibility: only if an older Both/SqlServer agent has no pending Agent self-upgrade,
+            // hydrate ScriptContent once for its pending scripts so existing installations continue working smoothly.
+            if (pendingInlineScriptRequests.Count > 0)
+            {
+                var neededIds = pendingInlineScriptRequests
+                    .SelectMany(x => x.Scripts.Select(s => s.Id))
+                    .Distinct()
+                    .ToList();
+
+                var contentById = await _context.SqlScripts
+                    .AsNoTracking()
+                    .Where(s => neededIds.Contains(s.Id))
+                    .Select(s => new { s.Id, s.ScriptContent })
+                    .ToDictionaryAsync(s => s.Id, s => s.ScriptContent ?? string.Empty);
+
+                foreach (var (updateDto, _) in pendingInlineScriptRequests)
+                {
+                    foreach (var scriptDto in updateDto.NewVersion.Scripts)
+                    {
+                        if (contentById.TryGetValue(scriptDto.Id, out var content))
+                        {
+                            scriptDto.ScriptContent = content;
                         }
                     }
                 }
             }
 
             // 2. Scan DB for profiles to delete (client acknowledged deletion by not sending it) or profiles to add
-            var clientProfileIds = request.Profiles.Select(p => p.ProfileId).ToList();
+            var clientProfileIds = requestedProfiles.Select(p => p.ProfileId).ToList();
             
             // Remove profiles that are marked as deleted and no longer reported by the client
             var deletedProfiles = client.Profiles.Where(p => p.IsPendingDelete && !clientProfileIds.Contains(p.ProfileId)).ToList();
@@ -561,10 +666,10 @@ namespace Tms.CentralManagement.Controllers
 
             await _context.SaveChangesAsync();
 
-            // Fetch active broadcast messages for this client
-            var broadcasts = await _context.BroadcastMessages
-                .Where(b => b.IsActive && (string.IsNullOrEmpty(b.TargetClientApiKey) || b.TargetClientApiKey == client.ApiKey || (client.TestApiKey != null && b.TargetClientApiKey == client.TestApiKey)))
-                .OrderByDescending(b => b.CreatedDate)
+            // Fetch active broadcast messages for this client from cache
+            var cachedBroadcasts = await _metadataCache.GetActiveBroadcastsAsync(_context);
+            response.Broadcasts = cachedBroadcasts
+                .Where(b => string.IsNullOrEmpty(b.TargetClientApiKey) || b.TargetClientApiKey == client.ApiKey || (client.TestApiKey != null && b.TargetClientApiKey == client.TestApiKey))
                 .Select(b => new BroadcastMessageDto
                 {
                     Id = b.Id,
@@ -572,12 +677,11 @@ namespace Tms.CentralManagement.Controllers
                     Content = b.Content,
                     CreatedDate = b.CreatedDate
                 })
-                .ToListAsync();
-            response.Broadcasts = broadcasts;
+                .ToList();
 
-            var systemSetting = await _context.SystemSettings.OrderByDescending(s => s.Id).FirstOrDefaultAsync();
-            var redirectUrl = systemSetting?.AgentRedirectServerUrl ?? _configuration["AgentRedirectServerUrl"];
-            var redirectTestUrl = systemSetting?.AgentRedirectTestServerUrl ?? _configuration["AgentRedirectTestServerUrl"];
+            var systemSetting = await _metadataCache.GetRedirectSettingsAsync(_context);
+            var redirectUrl = systemSetting.AgentRedirectServerUrl ?? _configuration["AgentRedirectServerUrl"];
+            var redirectTestUrl = systemSetting.AgentRedirectTestServerUrl ?? _configuration["AgentRedirectTestServerUrl"];
 
             bool isTestEnv = string.Equals(client.SelectedEnvironment, "Test", StringComparison.OrdinalIgnoreCase);
             bool isOldAgent = true;
@@ -726,13 +830,13 @@ namespace Tms.CentralManagement.Controllers
             return Ok();
         }
 
-        // 3. Admin: Get all clients and their profiles
+        // 3. Admin: Get all clients and their profiles (omits heavy UpdateLogs.LogDetails blobs)
         [HttpGet("admin/clients")]
         public async Task<ActionResult<IEnumerable<ClientMachine>>> GetClients()
         {
             var clients = await _context.Clients
+                .AsNoTracking()
                 .Include(c => c.Profiles)
-                    .ThenInclude(p => p.UpdateLogs)
                 .ToListAsync();
 
             return Ok(clients);
@@ -743,6 +847,7 @@ namespace Tms.CentralManagement.Controllers
         public async Task<ActionResult<IEnumerable<VersionInfo>>> GetVersions()
         {
             var versions = await _context.Versions
+                .AsNoTracking()
                 .Include(v => v.Scripts)
                 .Include(v => v.ReleaseNotes)
                 .ToListAsync();
@@ -776,19 +881,46 @@ namespace Tms.CentralManagement.Controllers
                 version.ReleaseNotes.Add(new ReleaseNote { NotesContent = noteText });
             }
 
-            // Add SQL Scripts
+            // Add SQL Scripts with precomputed identifier
             foreach (var scriptDto in dto.Scripts)
             {
+                var content = scriptDto.ScriptContent ?? string.Empty;
                 version.Scripts.Add(new SqlScript
                 {
                     ScriptName = scriptDto.ScriptName,
-                    ScriptContent = scriptDto.ScriptContent,
+                    ScriptContent = content,
+                    LastScriptIdentifier = ScriptStorageService.ExtractLastScriptIdentifier(scriptDto.ScriptName, content),
                     SequenceOrder = scriptDto.SequenceOrder
                 });
             }
 
             _context.Versions.Add(version);
             await _context.SaveChangesAsync();
+
+            // Persist scripts to static files on disk and store their URLs
+            if (version.Scripts.Count > 0)
+            {
+                foreach (var script in version.Scripts)
+                {
+                    try
+                    {
+                        script.ScriptFileUrl = ScriptStorageService.EnsureScriptFileOnDisk(
+                            script.Id,
+                            script.ScriptName,
+                            script.ScriptContent,
+                            _env,
+                            overwrite: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to write script {ScriptId} to disk.", script.Id);
+                        script.ScriptFileUrl = $"/api/updates/scripts/{script.Id}";
+                    }
+                }
+                await _context.SaveChangesAsync();
+            }
+
+            _metadataCache.Invalidate();
 
             return CreatedAtAction(nameof(GetVersions), new { id = version.Id }, version);
         }
@@ -805,6 +937,7 @@ namespace Tms.CentralManagement.Controllers
 
             version.IsActive = !version.IsActive;
             await _context.SaveChangesAsync();
+            _metadataCache.Invalidate();
 
             return Ok(new { id = version.Id, isActive = version.IsActive });
         }
@@ -903,13 +1036,9 @@ namespace Tms.CentralManagement.Controllers
                 return Unauthorized("Invalid API Key.");
             }
 
-            var versions = await _context.Versions
-                .Where(v => v.TargetType == "Program" && v.IsActive)
-                .Include(v => v.ReleaseNotes)
-                .ToListAsync();
+            var versions = await _metadataCache.GetActiveProgramVersionsAsync(_context);
 
             var result = versions
-                .OrderByDescending(v => Version.TryParse(v.VersionNumber, out var ver) ? ver : new Version(0, 0, 0))
                 .Select(v => new VersionDto
                 {
                     Id = v.Id,
@@ -918,8 +1047,8 @@ namespace Tms.CentralManagement.Controllers
                     Description = v.Description,
                     BinaryFileUrl = v.BinaryFileUrl,
                     SecurityCode = v.SecurityCode,
-                    TargetType = v.TargetType,
-                    ReleaseNotes = v.ReleaseNotes.Select(rn => rn.NotesContent).ToList()
+                    TargetType = "Program",
+                    ReleaseNotes = v.ReleaseNotes
                 })
                 .ToList();
 
@@ -1119,208 +1248,71 @@ namespace Tms.CentralManagement.Controllers
             return Ok(new { Success = true });
         }
 
-        private static List<BulkScriptBlock> ParseBulkScriptFileContent(string content)
+        private sealed class ServerProfileCandidate
         {
-            var blocks = new List<BulkScriptBlock>();
-            if (string.IsNullOrEmpty(content))
-                return blocks;
-
-            var regex = new Regex(@"^\s*-{2,}\s*(?:NEW\s+SCRIPT\s+|SCRIPT\s+)?\[?([a-zA-Z0-9][a-zA-Z0-9\._\-]*)\]?\s*(?:-{2,})?\s*$", RegexOptions.IgnoreCase);
-
-            using var reader = new StringReader(content);
-            string? line;
-            BulkScriptBlock? currentBlock = null;
-            var currentContent = new StringBuilder();
-
-            while ((line = reader.ReadLine()) != null)
-            {
-                var match = regex.Match(line);
-                bool isValidBlockMatch = false;
-                string blockNumber = "";
-
-                if (match.Success)
-                {
-                    blockNumber = match.Groups[1].Value.Trim();
-                    bool startsWithDigit = char.IsDigit(blockNumber[0]);
-                    bool hasNewScript = line.Contains("NEW SCRIPT", StringComparison.OrdinalIgnoreCase) || line.Contains("SCRIPT ", StringComparison.OrdinalIgnoreCase);
-
-                    if (startsWithDigit || hasNewScript)
-                    {
-                        isValidBlockMatch = true;
-                    }
-                }
-
-                if (isValidBlockMatch)
-                {
-                    if (currentBlock != null)
-                    {
-                        currentBlock.ScriptContent = currentContent.ToString().Trim();
-                        if (HasSqlStatements(currentBlock.ScriptContent))
-                        {
-                            blocks.Add(currentBlock);
-                        }
-                        currentContent.Clear();
-                    }
-
-                    currentBlock = new BulkScriptBlock
-                    {
-                        ScriptNumber = blockNumber
-                    };
-                }
-                else
-                {
-                    if (currentBlock != null)
-                    {
-                        currentContent.AppendLine(line);
-                    }
-                }
-            }
-
-            if (currentBlock != null)
-            {
-                currentBlock.ScriptContent = currentContent.ToString().Trim();
-                if (HasSqlStatements(currentBlock.ScriptContent))
-                {
-                    blocks.Add(currentBlock);
-                }
-            }
-
-            return blocks;
+            public string ProfileId { get; init; } = string.Empty;
+            public string? DbName { get; init; }
+            public string? Afm { get; init; }
+            public string? LastUpdatedDbVersion { get; init; }
+            public DateTime? LastUpdatedTime { get; init; }
+            public DateTime? LastCommunicationTime { get; init; }
         }
 
-        private static string StripSqlComments(string sql)
+        private async Task<List<ServerProfileCandidate>> LoadCustomerServerProfilesAsync(int customerId)
         {
-            if (string.IsNullOrEmpty(sql))
-                return string.Empty;
-
-            var sb = new StringBuilder();
-            bool inSingleLineComment = false;
-            bool inMultiLineComment = false;
-            bool inString = false;
-            char stringChar = '\0';
-
-            for (int i = 0; i < sql.Length; i++)
-            {
-                char c = sql[i];
-                char next = i + 1 < sql.Length ? sql[i + 1] : '\0';
-
-                if (inSingleLineComment)
-                {
-                    if (c == '\r' || c == '\n')
-                    {
-                        inSingleLineComment = false;
-                        sb.Append(c);
-                    }
-                    continue;
-                }
-
-                if (inMultiLineComment)
-                {
-                    if (c == '*' && next == '/')
-                    {
-                        inMultiLineComment = false;
-                        i++; // skip '/'
-                    }
-                    continue;
-                }
-
-                if (inString)
-                {
-                    sb.Append(c);
-                    if (c == '\'' && stringChar == '\'')
-                    {
-                        if (next == '\'')
-                        {
-                            sb.Append(next);
-                            i++;
-                        }
-                        else
-                        {
-                            inString = false;
-                        }
-                    }
-                    continue;
-                }
-
-                if (c == '-' && next == '-')
-                {
-                    inSingleLineComment = true;
-                    i++;
-                    continue;
-                }
-                if (c == '/' && next == '*')
-                {
-                    inMultiLineComment = true;
-                    i++;
-                    continue;
-                }
-                if (c == '\'')
-                {
-                    inString = true;
-                    stringChar = '\'';
-                    sb.Append(c);
-                    continue;
-                }
-
-                sb.Append(c);
-            }
-
-            return sb.ToString();
-        }
-
-        private async Task<ClientProfile?> ResolveBestServerProfileAsync(int? customerId, LocalProfileDto localProfile)
-        {
-            if (customerId == null)
-            {
-                return null;
-            }
-
-            var nonClientProfiles = await _context.ClientProfiles
-                .Join(_context.Clients,
+            return await _context.ClientProfiles
+                .AsNoTracking()
+                .Join(_context.Clients.AsNoTracking(),
                       p => p.ClientMachineId,
                       c => c.Id,
                       (p, c) => new { Profile = p, Client = c })
                 .Where(x => !x.Profile.IsPendingDelete &&
                             x.Client.CustomerId == customerId &&
                             x.Client.MachineRole != "Client")
-                .Select(x => new
+                .Select(x => new ServerProfileCandidate
                 {
-                    x.Profile,
-                    x.Client.LastCommunicationTime
+                    ProfileId = x.Profile.ProfileId,
+                    DbName = x.Profile.DbName,
+                    Afm = x.Profile.Afm,
+                    LastUpdatedDbVersion = x.Profile.LastUpdatedDbVersion,
+                    LastUpdatedTime = x.Profile.LastUpdatedTime,
+                    LastCommunicationTime = x.Client.LastCommunicationTime
                 })
                 .ToListAsync();
+        }
 
-            if (!nonClientProfiles.Any())
+        private static ServerProfileCandidate? ResolveBestServerProfile(List<ServerProfileCandidate> nonClientProfiles, LocalProfileDto localProfile)
+        {
+            if (nonClientProfiles.Count == 0)
             {
                 return null;
             }
 
             var matched = nonClientProfiles
-                .Where(x => string.Equals(x.Profile.ProfileId, localProfile.ProfileId, StringComparison.OrdinalIgnoreCase))
+                .Where(x => string.Equals(x.ProfileId, localProfile.ProfileId, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
-            if (!matched.Any() && !string.IsNullOrWhiteSpace(localProfile.DbName))
+            if (matched.Count == 0 && !string.IsNullOrWhiteSpace(localProfile.DbName))
             {
                 matched = nonClientProfiles
-                    .Where(x => !string.IsNullOrWhiteSpace(x.Profile.DbName) &&
-                                string.Equals(x.Profile.DbName, localProfile.DbName, StringComparison.OrdinalIgnoreCase) &&
+                    .Where(x => !string.IsNullOrWhiteSpace(x.DbName) &&
+                                string.Equals(x.DbName, localProfile.DbName, StringComparison.OrdinalIgnoreCase) &&
                                 (string.IsNullOrWhiteSpace(localProfile.Afm) ||
-                                 string.Equals(x.Profile.Afm, localProfile.Afm, StringComparison.OrdinalIgnoreCase)))
+                                 string.Equals(x.Afm, localProfile.Afm, StringComparison.OrdinalIgnoreCase)))
                     .ToList();
             }
 
-            if (!matched.Any())
+            if (matched.Count == 0)
             {
                 return null;
             }
 
             return matched
-                .OrderByDescending(x => IsRealDbVersion(x.Profile.LastUpdatedDbVersion))
-                .ThenByDescending(x => int.TryParse(x.Profile.LastUpdatedDbVersion, out var scriptNum) ? scriptNum : -1)
-                .ThenByDescending(x => Version.TryParse(x.Profile.LastUpdatedDbVersion, out var ver) ? ver : new Version(0, 0, 0))
-                .ThenByDescending(x => x.Profile.LastUpdatedTime)
+                .OrderByDescending(x => IsRealDbVersion(x.LastUpdatedDbVersion))
+                .ThenByDescending(x => int.TryParse(x.LastUpdatedDbVersion, out var scriptNum) ? scriptNum : -1)
+                .ThenByDescending(x => Version.TryParse(x.LastUpdatedDbVersion, out var ver) ? ver : new Version(0, 0, 0))
+                .ThenByDescending(x => x.LastUpdatedTime)
                 .ThenByDescending(x => x.LastCommunicationTime ?? DateTime.MinValue)
-                .Select(x => x.Profile)
                 .FirstOrDefault();
         }
 
@@ -1329,14 +1321,14 @@ namespace Tms.CentralManagement.Controllers
             return !string.IsNullOrWhiteSpace(dbVer) && dbVer != "0" && dbVer != "0.0.0";
         }
 
-        private static bool EvaluateClientDbUpToDate(string dbVerStr, Version latestParsed, List<SqlScript> allScriptsInRange)
+        private static bool EvaluateClientDbUpToDate(string dbVerStr, Version latestParsed, List<CachedScriptMeta> allScriptsInRange)
         {
             if (Version.TryParse(dbVerStr, out var dbVer))
             {
                 return dbVer >= latestParsed;
             }
 
-            if (!allScriptsInRange.Any())
+            if (allScriptsInRange.Count == 0)
             {
                 return true;
             }
@@ -1346,7 +1338,7 @@ namespace Tms.CentralManagement.Controllers
                 return false;
             }
 
-            return allScriptsInRange.All(s => IsScriptExecuted(s.Id, s.ScriptName, s.ScriptContent, dbVerStr));
+            return allScriptsInRange.All(s => IsScriptExecuted(s.LastScriptIdentifier, s.ScriptName, dbVerStr));
         }
 
         private static bool IsNewerVersion(string? newVerStr, string? oldVerStr)
@@ -1362,24 +1354,13 @@ namespace Tms.CentralManagement.Controllers
             return string.Compare(newVerStr, oldVerStr, StringComparison.OrdinalIgnoreCase) > 0;
         }
 
-        private static bool IsScriptExecuted(int scriptId, string scriptName, string scriptContent, string clientDbVersion)
+        private static bool IsScriptExecuted(string? precomputedIdentifier, string scriptName, string clientDbVersion)
         {
             if (string.IsNullOrEmpty(clientDbVersion)) return false;
 
-            if (!_scriptIdentCache.TryGetValue(scriptId, out var scriptIdent))
-            {
-                scriptIdent = scriptName;
-                var blocks = ParseBulkScriptFileContent(scriptContent);
-                if (blocks.Any())
-                {
-                    scriptIdent = blocks.Last().ScriptNumber;
-                }
-                else
-                {
-                    scriptIdent = Path.GetFileNameWithoutExtension(scriptName);
-                }
-                _scriptIdentCache[scriptId] = scriptIdent;
-            }
+            var scriptIdent = !string.IsNullOrWhiteSpace(precomputedIdentifier)
+                ? precomputedIdentifier
+                : Path.GetFileNameWithoutExtension(scriptName);
 
             if (string.Equals(scriptIdent, clientDbVersion, StringComparison.OrdinalIgnoreCase))
             {
@@ -1394,20 +1375,6 @@ namespace Tms.CentralManagement.Controllers
 
             // Fallback: alphabetical comparison if they follow a pattern
             return string.Compare(scriptIdent, clientDbVersion, StringComparison.OrdinalIgnoreCase) <= 0;
-        }
-
-        private static bool HasSqlStatements(string content)
-        {
-            string stripped = StripSqlComments(content);
-            stripped = Regex.Replace(stripped, @"\bGO\b", "", RegexOptions.IgnoreCase);
-            stripped = stripped.Replace(";", "").Trim();
-            return Regex.IsMatch(stripped, "[a-zA-Z0-9]");
-        }
-
-        private class BulkScriptBlock
-        {
-            public string ScriptNumber { get; set; } = string.Empty;
-            public string ScriptContent { get; set; } = string.Empty;
         }
     }
 }

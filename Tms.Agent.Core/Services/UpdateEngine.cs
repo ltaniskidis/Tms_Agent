@@ -370,9 +370,8 @@ namespace Tms.Agent.Core.Services
                         var resolvedConnStr = profile.GetResolvedConnectionString(Log);
                         var dbName = GetDatabaseNameFromConnectionString(resolvedConnStr);
                         
-                        // Call CheckForUpdates to verify if this database is still monitored
-                        var checkResp = await CheckForUpdatesAsync(serverUrl, clientId, machineName, machineRole, "1.3.2", apiKey, new List<LocalProfile> { profile }, false, false);
-                        var monitoredDbs = checkResp?.MonitoredDatabaseNames ?? new List<string>();
+                        // Verify if this database is still monitored (uses lightweight endpoint with fallback)
+                        var monitoredDbs = await GetMonitoredDatabasesAsync(serverUrl, clientId, machineName, machineRole, apiKey, profile);
                         
                         if (!string.IsNullOrEmpty(resolvedConnStr) && !monitoredDbs.Contains(dbName, StringComparer.OrdinalIgnoreCase))
                         {
@@ -381,6 +380,7 @@ namespace Tms.Agent.Core.Services
                         }
                         else
                         {
+                            await EnsureScriptsLoadedAsync(serverUrl, newVersion.Scripts, Log);
                             Log($"Βρέθηκαν {newVersion.Scripts.Count} SQL scripts προς εκτέλεση.");
                             dbSuccess = await ExecuteDatabaseScriptsAsync(resolvedConnStr, newVersion.Scripts, Log);
                             if (!dbSuccess)
@@ -752,8 +752,76 @@ namespace Tms.Agent.Core.Services
             return new UpdateResult { Success = finalSuccess, ErrorMessage = errorMessage };
         }
 
+        // 3a. Download script content on-demand if CheckForUpdates only returned ScriptFileUrl metadata
+        public async Task EnsureScriptsLoadedAsync(string serverUrl, List<ScriptDto> scripts, Action<string>? log = null)
+        {
+            if (scripts == null || scripts.Count == 0 || string.IsNullOrWhiteSpace(serverUrl))
+            {
+                return;
+            }
+
+            foreach (var script in scripts)
+            {
+                if (!string.IsNullOrEmpty(script.ScriptContent) || string.IsNullOrWhiteSpace(script.ScriptFileUrl))
+                {
+                    continue;
+                }
+
+                var scriptUrl = script.ScriptFileUrl;
+                if (!scriptUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                {
+                    scriptUrl = $"{serverUrl.TrimEnd('/')}/{scriptUrl.TrimStart('/')}";
+                }
+
+                log?.Invoke($"Λήψη SQL script '{script.ScriptName}' από {scriptUrl}...");
+                using var response = await _httpClient.GetAsync(scriptUrl);
+                response.EnsureSuccessStatusCode();
+                script.ScriptContent = await response.Content.ReadAsStringAsync();
+            }
+        }
+
+        private async Task<List<string>> GetMonitoredDatabasesAsync(
+            string serverUrl,
+            string clientId,
+            string machineName,
+            string machineRole,
+            string apiKey,
+            LocalProfile profile)
+        {
+            try
+            {
+                var url = $"{serverUrl.TrimEnd('/')}/api/updates/monitored-dbs?apiKey={Uri.EscapeDataString(apiKey)}";
+                var response = await _httpClient.GetAsync(url);
+                if (response.IsSuccessStatusCode)
+                {
+                    var dbs = await response.Content.ReadFromJsonAsync<List<string>>();
+                    if (dbs != null)
+                    {
+                        return dbs;
+                    }
+                }
+            }
+            catch
+            {
+                // Fallback to CheckForUpdatesAsync below if older server doesn't expose /monitored-dbs
+            }
+
+            var checkResp = await CheckForUpdatesAsync(
+                serverUrl,
+                clientId,
+                machineName,
+                machineRole,
+                AgentVersionInfo.Version,
+                apiKey,
+                new List<LocalProfile> { profile },
+                false,
+                false);
+
+            return checkResp?.MonitoredDatabaseNames ?? new List<string>();
+        }
+
         // 3b. Generate a dry-run script preview
-        public async Task<string> GenerateScriptPreviewAsync(string connectionString, List<ScriptDto> scripts)
+        public async Task<string> GenerateScriptPreviewAsync(string connectionString, List<ScriptDto> scripts, string? serverUrl = null)
         {
             var sb = new StringBuilder();
             if (string.IsNullOrEmpty(connectionString))
@@ -763,6 +831,11 @@ namespace Tms.Agent.Core.Services
 
             try
             {
+                if (!string.IsNullOrWhiteSpace(serverUrl))
+                {
+                    await EnsureScriptsLoadedAsync(serverUrl, scripts);
+                }
+
                 using var connection = new SqlConnection(connectionString);
                 await connection.OpenAsync();
                 var dbName = GetDatabaseNameFromConnectionString(connectionString);

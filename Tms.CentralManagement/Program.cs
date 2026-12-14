@@ -50,8 +50,14 @@ builder.Services.AddAuthentication(Microsoft.AspNetCore.Authentication.Cookies.C
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
-// Register Server URL Validator
+// Register Server URL Validator and metadata caching
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<Tms.CentralManagement.Services.VersionMetadataCache>();
 builder.Services.AddSingleton<Tms.CentralManagement.Services.IServerUrlValidator, Tms.CentralManagement.Services.ServerUrlValidator>();
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+});
 
 // Register DbContext with SQLite
 builder.Services.AddDbContext<CentralDbContext>(options =>
@@ -311,6 +317,38 @@ using (var scope = app.Services.CreateScope())
                     using (var alterCommand = connection.CreateCommand())
                     {
                         alterCommand.CommandText = "ALTER TABLE UpdateLogs ADD COLUMN DbVersion TEXT NULL;";
+                        alterCommand.ExecuteNonQuery();
+                    }
+                }
+            }
+
+            // 5. SqlScripts columns check (for zero-LOH polling & static script file URLs)
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "PRAGMA table_info(SqlScripts);";
+                var columns = new List<string>();
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        columns.Add(reader["name"].ToString() ?? "");
+                    }
+                }
+
+                if (!columns.Contains("LastScriptIdentifier", StringComparer.OrdinalIgnoreCase))
+                {
+                    using (var alterCommand = connection.CreateCommand())
+                    {
+                        alterCommand.CommandText = "ALTER TABLE SqlScripts ADD COLUMN LastScriptIdentifier TEXT NULL;";
+                        alterCommand.ExecuteNonQuery();
+                    }
+                }
+
+                if (!columns.Contains("ScriptFileUrl", StringComparer.OrdinalIgnoreCase))
+                {
+                    using (var alterCommand = connection.CreateCommand())
+                    {
+                        alterCommand.CommandText = "ALTER TABLE SqlScripts ADD COLUMN ScriptFileUrl TEXT NULL;";
                         alterCommand.ExecuteNonQuery();
                     }
                 }
@@ -3282,12 +3320,33 @@ GO
             BinaryFileUrl = "/packages/app_1.5.104.zip",
             SecurityCode = "clever2026",
             IsActive = true,
-            IsCurrent = true,
+            IsCurrent = false,
             TargetType = "System"
         };
         systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Στη σελίδα Διαχείριση Πελατών (Clients.cshtml), η κεφαλίδα/τίτλος κάθε πελάτη βάφεται με πράσινο φόντο όταν όλοι οι υπολογιστές του έχουν κατεβάσει την τελευταία έκδοση ERP για όλες τις εταιρίες τους." });
         systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Εμφανίζεται πορτοκαλί φόντο όταν υπάρχει μερική ενημέρωση (κάποιος υπολογιστής ή εταιρία υπολείπεται) και κόκκινο φόντο όταν κανένας υπολογιστής δεν έχει κατεβάσει ακόμη την τελευταία έκδοση ERP." });
         systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Προστέθηκε το badge ERP X.Y.Z (Ενημερωμένα/Σύνολο) με αναλυτικό tooltip στην κεφαλίδα πελάτη και unit tests (CustomerErpStatusHelperTests)." });
+
+        context.Versions.Add(systemReleaseVersion);
+        hasChanges = true;
+    }
+
+    if (!context.Versions.Any(v => v.VersionNumber == "1.5.105"))
+    {
+        var systemReleaseVersion = new VersionInfo
+        {
+            VersionNumber = "1.5.105",
+            ReleaseDate = DateTime.UtcNow,
+            Description = "Αφορά: Server & Client - Αποτροπή εξάντλησης μνήμης (OutOfMemoryException / LOH) στο CheckForUpdates μέσω caching metadata, στατικών αρχείων SQL scripts και on-demand λήψης από τον Agent.",
+            BinaryFileUrl = "/packages/app_1.5.105.zip",
+            SecurityCode = "clever2026",
+            IsActive = true,
+            IsCurrent = true,
+            TargetType = "System"
+        };
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Καταργήθηκε η φόρτωση και σειριοποίηση των multi-MB ScriptContent στο CheckForUpdates· πλέον επιστρέφονται μόνο ελαφριά metadata (ScriptFileUrl) από IMemoryCache, ενώ τα Client workstations δεν λαμβάνουν SQL scripts." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Προστέθηκε αποθήκευση SQL scripts ως στατικά αρχεία (/packages/scripts), streaming endpoint (/api/updates/scripts/{id}), endpoint monitored-dbs και HTTP Response Compression." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Ο Agent (v1.5.105) κατεβάζει τα SQL scripts on-demand μόνο κατά την προεπισκόπηση/εκτέλεση αναβάθμισης, χρησιμοποιεί το ελαφρύ /monitored-dbs endpoint και προσθέτει τυχαίο jitter (~2 λεπτά) στο polling." });
 
         context.Versions.Add(systemReleaseVersion);
         hasChanges = true;
@@ -3359,6 +3418,53 @@ GO
     {
         context.SaveChanges();
     }
+
+    // One-time startup backfill: export existing SqlScripts to static files on disk and precompute LastScriptIdentifier
+    // One script ID at a time so multi-megabyte SQL blobs are never held together in memory.
+    try
+    {
+        var webEnv = scope.ServiceProvider.GetRequiredService<IWebHostEnvironment>();
+        var scriptIds = context.SqlScripts
+            .AsNoTracking()
+            .Select(s => new { s.Id, s.ScriptName, s.LastScriptIdentifier, s.ScriptFileUrl })
+            .ToList();
+
+        foreach (var item in scriptIds)
+        {
+            var existingFile = Tms.CentralManagement.Services.ScriptStorageService.TryGetExistingPhysicalPath(
+                item.Id, item.ScriptName, webEnv);
+            bool needsIdent = string.IsNullOrEmpty(item.LastScriptIdentifier);
+            bool needsFile = existingFile == null || string.IsNullOrEmpty(item.ScriptFileUrl);
+
+            if (!needsIdent && !needsFile)
+            {
+                continue;
+            }
+
+            var content = context.SqlScripts
+                .AsNoTracking()
+                .Where(s => s.Id == item.Id)
+                .Select(s => s.ScriptContent)
+                .FirstOrDefault() ?? string.Empty;
+
+            string newIdent = needsIdent
+                ? Tms.CentralManagement.Services.ScriptStorageService.ExtractLastScriptIdentifier(item.ScriptName, content)
+                : item.LastScriptIdentifier!;
+
+            string newUrl = Tms.CentralManagement.Services.ScriptStorageService.EnsureScriptFileOnDisk(
+                item.Id, item.ScriptName, content, webEnv);
+
+            context.SqlScripts
+                .Where(s => s.Id == item.Id)
+                .ExecuteUpdate(setters => setters
+                    .SetProperty(s => s.LastScriptIdentifier, newIdent)
+                    .SetProperty(s => s.ScriptFileUrl, newUrl));
+        }
+    }
+    catch (Exception ex)
+    {
+        Log.Warning(ex, "SqlScripts static backfill encountered a non-fatal error on startup.");
+    }
 }
 
 // Configure the HTTP request pipeline.
@@ -3367,6 +3473,7 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
+app.UseResponseCompression();
 app.UseHttpsRedirection();
 
 app.UseStaticFiles();

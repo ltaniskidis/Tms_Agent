@@ -2,20 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
 using Tms.CentralManagement.Data;
+using Tms.CentralManagement.Services;
 
 namespace Tms.CentralManagement.Pages
 {
     public class VersionsModel : PageModel
     {
         private readonly CentralDbContext _context;
+        private readonly VersionMetadataCache _metadataCache;
+        private readonly IWebHostEnvironment _env;
 
-        public VersionsModel(CentralDbContext context)
+        public VersionsModel(CentralDbContext context, VersionMetadataCache metadataCache, IWebHostEnvironment env)
         {
             _context = context;
+            _metadataCache = metadataCache;
+            _env = env;
         }
 
         public IList<VersionInfo> Versions { get; set; } = default!;
@@ -159,16 +165,30 @@ namespace Tms.CentralManagement.Pages
             // Parse SQL scripts from textarea or uploaded file
             if (!string.IsNullOrWhiteSpace(ScriptContent))
             {
+                var safeScriptName = string.IsNullOrWhiteSpace(ScriptName) ? "01_update.sql" : ScriptName.Trim();
                 version.Scripts.Add(new SqlScript
                 {
-                    ScriptName = string.IsNullOrWhiteSpace(ScriptName) ? "01_update.sql" : ScriptName.Trim(),
+                    ScriptName = safeScriptName,
                     ScriptContent = ScriptContent,
+                    LastScriptIdentifier = ScriptStorageService.ExtractLastScriptIdentifier(safeScriptName, ScriptContent),
                     SequenceOrder = 1
                 });
             }
 
             _context.Versions.Add(version);
             await _context.SaveChangesAsync();
+
+            if (version.Scripts.Count > 0)
+            {
+                foreach (var script in version.Scripts)
+                {
+                    script.ScriptFileUrl = ScriptStorageService.EnsureScriptFileOnDisk(
+                        script.Id, script.ScriptName, script.ScriptContent, _env, overwrite: true);
+                }
+                await _context.SaveChangesAsync();
+            }
+
+            _metadataCache.Invalidate();
 
             return RedirectToPage();
         }
@@ -180,6 +200,7 @@ namespace Tms.CentralManagement.Pages
             {
                 version.IsActive = !version.IsActive;
                 await _context.SaveChangesAsync();
+                _metadataCache.Invalidate();
             }
             return RedirectToPage();
         }
@@ -191,6 +212,7 @@ namespace Tms.CentralManagement.Pages
             {
                 _context.Versions.Remove(version);
                 await _context.SaveChangesAsync();
+                _metadataCache.Invalidate();
             }
             return RedirectToPage();
         }
@@ -206,6 +228,7 @@ namespace Tms.CentralManagement.Pages
                     v.IsCurrent = (v.Id == targetVersion.Id);
                 }
                 await _context.SaveChangesAsync();
+                _metadataCache.Invalidate();
             }
             return RedirectToPage();
         }

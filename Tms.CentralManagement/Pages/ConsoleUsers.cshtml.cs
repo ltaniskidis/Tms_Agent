@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
 using Tms.CentralManagement.Data;
+using Tms.CentralManagement.Services;
 
 namespace Tms.CentralManagement.Pages
 {
@@ -14,10 +15,12 @@ namespace Tms.CentralManagement.Pages
     public class ConsoleUsersModel : PageModel
     {
         private readonly CentralDbContext _context;
+        private readonly VersionMetadataCache _metadataCache;
 
-        public ConsoleUsersModel(CentralDbContext context)
+        public ConsoleUsersModel(CentralDbContext context, VersionMetadataCache metadataCache)
         {
             _context = context;
+            _metadataCache = metadataCache;
         }
 
         public List<ConsoleUser> Users { get; set; } = new();
@@ -58,6 +61,7 @@ namespace Tms.CentralManagement.Pages
 
             _context.ConsoleUsers.Add(newUser);
             await _context.SaveChangesAsync();
+            _metadataCache.Invalidate();
 
             SuccessMessage = $"Ο χρήστης '{trimmedUsername}' προστέθηκε με επιτυχία.";
             return RedirectToPage();
@@ -83,6 +87,7 @@ namespace Tms.CentralManagement.Pages
             user.Scope = scope ?? "Console";
 
             await _context.SaveChangesAsync();
+            _metadataCache.Invalidate();
             SuccessMessage = $"Τα στοιχεία του χρήστη '{user.Username}' ενημερώθηκαν με επιτυχία.";
             return RedirectToPage();
         }
@@ -105,6 +110,7 @@ namespace Tms.CentralManagement.Pages
 
             _context.ConsoleUsers.Remove(user);
             await _context.SaveChangesAsync();
+            _metadataCache.Invalidate();
 
             SuccessMessage = $"Ο χρήστης '{user.Username}' διαγράφηκε με επιτυχία.";
             return RedirectToPage();

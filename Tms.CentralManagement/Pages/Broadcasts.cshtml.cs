@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
 using Tms.CentralManagement.Data;
+using Tms.CentralManagement.Services;
 
 namespace Tms.CentralManagement.Pages
 {
@@ -14,10 +15,12 @@ namespace Tms.CentralManagement.Pages
     public class BroadcastsModel : PageModel
     {
         private readonly CentralDbContext _context;
+        private readonly VersionMetadataCache _metadataCache;
 
-        public BroadcastsModel(CentralDbContext context)
+        public BroadcastsModel(CentralDbContext context, VersionMetadataCache metadataCache)
         {
             _context = context;
+            _metadataCache = metadataCache;
         }
 
         public List<BroadcastMessage> Broadcasts { get; set; } = new();
@@ -54,6 +57,7 @@ namespace Tms.CentralManagement.Pages
 
             _context.BroadcastMessages.Add(newBroadcast);
             await _context.SaveChangesAsync();
+            _metadataCache.Invalidate();
 
             SuccessMessage = "Η ενημέρωση/διαφήμιση δημιουργήθηκε επιτυχώς.";
             return RedirectToPage();
@@ -66,6 +70,7 @@ namespace Tms.CentralManagement.Pages
             {
                 msg.IsActive = !msg.IsActive;
                 await _context.SaveChangesAsync();
+                _metadataCache.Invalidate();
                 SuccessMessage = msg.IsActive ? "Η ενημέρωση ενεργοποιήθηκε." : "Η ενημέρωση απενεργοποιήθηκε.";
             }
             return RedirectToPage();
@@ -78,6 +83,7 @@ namespace Tms.CentralManagement.Pages
             {
                 _context.BroadcastMessages.Remove(msg);
                 await _context.SaveChangesAsync();
+                _metadataCache.Invalidate();
                 SuccessMessage = "Η ενημέρωση διαγράφηκε επιτυχώς.";
             }
             return RedirectToPage();

@@ -135,13 +135,14 @@ namespace Tms.Agent.Wpf
                 });
             };
 
-            // Setup periodic check timer (every 2 minutes)
+            // Setup periodic check timer (every ~2 minutes with jitter to avoid synchronized polling spikes)
             var timer = new System.Windows.Threading.DispatcherTimer
             {
-                Interval = TimeSpan.FromMinutes(2)
+                Interval = TimeSpan.FromSeconds(105 + Random.Shared.Next(0, 31))
             };
             timer.Tick += (s, e) =>
             {
+                timer.Interval = TimeSpan.FromSeconds(105 + Random.Shared.Next(0, 31));
                 if (vm.CheckUpdatesCommand.CanExecute(null))
                 {
                     vm.CheckUpdatesCommand.Execute(null);

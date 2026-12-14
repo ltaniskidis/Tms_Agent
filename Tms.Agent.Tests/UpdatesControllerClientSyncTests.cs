@@ -172,7 +172,7 @@ INSERT INTO SQL_HISTORY_UPDATE_SCRIPTS (LAST_SCRIPT_NUMBER) VALUES ('2364');
             return (customer, clientMachine);
         }
 
-        private async Task<UpdateCheckResponse> InvokeCheckAsync(ClientMachine clientMachine, string progVer = "2026.7.2", string dbVer = "2343", string profileId = "das")
+        private async Task<UpdateCheckResponse> InvokeCheckAsync(ClientMachine clientMachine, string progVer = "2026.7.2", string dbVer = "2343", string profileId = "das", string agentVersion = "1.5.101")
         {
             var result = await _controller.CheckForUpdates(new UpdateCheckRequest
             {
@@ -180,7 +180,7 @@ INSERT INTO SQL_HISTORY_UPDATE_SCRIPTS (LAST_SCRIPT_NUMBER) VALUES ('2364');
                 ClientId = "guid-1",
                 MachineName = clientMachine.MachineName,
                 MachineRole = clientMachine.MachineRole,
-                AgentVersion = "1.5.101",
+                AgentVersion = agentVersion,
                 Profiles = new List<LocalProfileDto>
                 {
                     new LocalProfileDto
@@ -281,6 +281,130 @@ INSERT INTO SQL_HISTORY_UPDATE_SCRIPTS (LAST_SCRIPT_NUMBER) VALUES ('2364');
             var update = Assert.Single(response.Updates);
             Assert.False(update.IsWaitingForDb);
             Assert.True(update.IsAuthorizedByAdmin);
+        }
+
+        [Fact]
+        public async Task Client_NeverReceivesSqlScriptsInCheckForUpdatesPayload()
+        {
+            var (_, clientMachine) = await SeedCustomerWithVersionAsync(
+                includeScripts: true,
+                oldServerDbVersion: "2345",
+                activeServerDbVersion: "2364");
+
+            var response = await InvokeCheckAsync(clientMachine, agentVersion: "1.5.105");
+
+            Assert.True(response.HasUpdates);
+            var update = Assert.Single(response.Updates);
+            Assert.Empty(update.NewVersion.Scripts);
+        }
+
+        [Fact]
+        public async Task ServerAgent105_ReceivesScriptFileUrlWithoutInlineScriptContent()
+        {
+            var (customer, _) = await SeedCustomerWithVersionAsync(
+                includeScripts: true,
+                oldServerDbVersion: "2345",
+                activeServerDbVersion: null);
+
+            var serverMachine = _context.Clients.First(c => c.CustomerId == customer.Id && c.MachineRole == "Both");
+            var response = await InvokeCheckAsync(serverMachine, progVer: "2026.7.2", dbVer: "2343", agentVersion: "1.5.105");
+
+            Assert.True(response.HasUpdates);
+            var update = Assert.Single(response.Updates);
+            var script = Assert.Single(update.NewVersion.Scripts);
+            Assert.Equal(string.Empty, script.ScriptContent);
+            Assert.False(string.IsNullOrWhiteSpace(script.ScriptFileUrl));
+        }
+
+        [Fact]
+        public async Task ServerLegacyAgent_WithPendingSystemUpgrade_DoesNotReceiveInlineScriptContent()
+        {
+            _context.Versions.Add(new VersionInfo
+            {
+                VersionNumber = "1.5.105",
+                TargetType = "System",
+                IsCurrent = true,
+                IsActive = true,
+                BinaryFileUrl = "/packages/app_1.5.105.zip"
+            });
+            await _context.SaveChangesAsync();
+
+            var (customer, _) = await SeedCustomerWithVersionAsync(
+                includeScripts: true,
+                oldServerDbVersion: "2345",
+                activeServerDbVersion: null);
+
+            var serverMachine = _context.Clients.First(c => c.CustomerId == customer.Id && c.MachineRole == "Both");
+            var response = await InvokeCheckAsync(serverMachine, progVer: "2026.7.2", dbVer: "2343", agentVersion: "1.5.101");
+
+            Assert.Equal("1.5.105", response.CurrentSystemVersion);
+            Assert.Equal("/packages/app_1.5.105.zip", response.SystemBinaryUrl);
+            var update = Assert.Single(response.Updates);
+            var script = Assert.Single(update.NewVersion.Scripts);
+            Assert.Equal(string.Empty, script.ScriptContent);
+            Assert.False(string.IsNullOrWhiteSpace(script.ScriptFileUrl));
+        }
+
+        [Fact]
+        public async Task ServerLegacyAgent_WithoutPendingSystemUpgrade_ReceivesInlineScriptContent()
+        {
+            var (customer, _) = await SeedCustomerWithVersionAsync(
+                includeScripts: true,
+                oldServerDbVersion: "2345",
+                activeServerDbVersion: null);
+
+            var serverMachine = _context.Clients.First(c => c.CustomerId == customer.Id && c.MachineRole == "Both");
+            var response = await InvokeCheckAsync(serverMachine, progVer: "2026.7.2", dbVer: "2343", agentVersion: "1.5.101");
+
+            var update = Assert.Single(response.Updates);
+            var script = Assert.Single(update.NewVersion.Scripts);
+            Assert.Contains("NEW SCRIPT 2364", script.ScriptContent);
+        }
+
+        [Fact]
+        public async Task DownloadScript_And_GetMonitoredDatabases_WorkCorrectly()
+        {
+            var (customer, _) = await SeedCustomerWithVersionAsync(
+                includeScripts: true,
+                oldServerDbVersion: "2345",
+                activeServerDbVersion: null);
+
+            var serverMachine = _context.Clients.First(c => c.CustomerId == customer.Id && c.MachineRole == "Both");
+            serverMachine.Databases.Add(new ClientDatabase { DatabaseName = "DAS_DB", IsMonitored = true });
+            serverMachine.Databases.Add(new ClientDatabase { DatabaseName = "IGNORED_DB", IsMonitored = false });
+            await _context.SaveChangesAsync();
+
+            var scriptId = _context.SqlScripts.Select(s => s.Id).First();
+            var downloadResult = await _controller.DownloadScript(scriptId);
+            var contentResult = Assert.IsAssignableFrom<IActionResult>(downloadResult);
+            if (contentResult is ContentResult cr)
+            {
+                Assert.Contains("NEW SCRIPT 2364", cr.Content);
+            }
+            else
+            {
+                var physical = Assert.IsType<PhysicalFileResult>(contentResult);
+                Assert.True(System.IO.File.Exists(physical.FileName));
+            }
+
+            var monitoredResult = await _controller.GetMonitoredDatabases(serverMachine.ApiKey);
+            var ok = Assert.IsType<OkObjectResult>(monitoredResult);
+            var dbs = Assert.IsAssignableFrom<IEnumerable<string>>(ok.Value);
+            Assert.Single(dbs, "DAS_DB");
+        }
+
+        [Fact]
+        public void ScriptStorageService_ExtractLastScriptIdentifier_IgnoresTrailingEmptyBlock()
+        {
+            const string sql = @"
+---NEW SCRIPT 2364
+INSERT INTO SQL_HISTORY_UPDATE_SCRIPTS (LAST_SCRIPT_NUMBER) VALUES ('2364');
+---END SCRIPT 2364
+---NEW SCRIPT 2365
+---END SCRIPT 2365
+";
+            var ident = ScriptStorageService.ExtractLastScriptIdentifier("UPDATE.sql", sql);
+            Assert.Equal("2364", ident);
         }
     }
 }

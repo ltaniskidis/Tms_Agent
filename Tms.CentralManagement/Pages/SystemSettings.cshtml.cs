@@ -15,12 +15,18 @@ namespace Tms.CentralManagement.Pages
         private readonly CentralDbContext _context;
         private readonly IConfiguration _configuration;
         private readonly Tms.CentralManagement.Services.IServerUrlValidator _urlValidator;
+        private readonly Tms.CentralManagement.Services.VersionMetadataCache _metadataCache;
 
-        public SystemSettingsModel(CentralDbContext context, IConfiguration configuration, Tms.CentralManagement.Services.IServerUrlValidator urlValidator)
+        public SystemSettingsModel(
+            CentralDbContext context,
+            IConfiguration configuration,
+            Tms.CentralManagement.Services.IServerUrlValidator urlValidator,
+            Tms.CentralManagement.Services.VersionMetadataCache metadataCache)
         {
             _context = context;
             _configuration = configuration;
             _urlValidator = urlValidator;
+            _metadataCache = metadataCache;
         }
 
         [BindProperty]
@@ -111,6 +117,7 @@ namespace Tms.CentralManagement.Pages
 
                 _context.SystemSettings.Add(newSetting);
                 await _context.SaveChangesAsync();
+                _metadataCache.Invalidate();
                 SuccessMessage = "Οι ρυθμίσεις συστήματος αποθηκεύτηκαν με επιτυχία. Τα URLs επαληθεύτηκαν και είναι ενεργά.";
                 return RedirectToPage();
             }

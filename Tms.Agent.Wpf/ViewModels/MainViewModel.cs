@@ -1004,9 +1004,6 @@ namespace Tms.Agent.Wpf.ViewModels
                 }
                 return true;
             };
-            
-            // Auto check updates on startup to discover databases and sync with server
-            _ = CheckForUpdatesAsync();
         }
 
         private void InitializeClientInfo()
@@ -2288,7 +2285,7 @@ namespace Tms.Agent.Wpf.ViewModels
                     wrapper.AvailableVersion.Scripts != null && wrapper.AvailableVersion.Scripts.Any())
                 {
                     var resolvedConnStr = wrapper.Profile.GetResolvedConnectionString();
-                    var previewText = await _updateEngine.GenerateScriptPreviewAsync(resolvedConnStr, wrapper.AvailableVersion.Scripts);
+                    var previewText = await _updateEngine.GenerateScriptPreviewAsync(resolvedConnStr, wrapper.AvailableVersion.Scripts, ServerUrl);
                     
                     var confirmResult = System.Windows.MessageBox.Show(
                         System.Windows.Application.Current.MainWindow,

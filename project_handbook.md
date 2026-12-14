@@ -20,7 +20,7 @@ graph TD
 * **`Tms.CentralManagement` (Server):** 
   * Διαδικτυακή εφαρμογή ASP.NET Core (Razor Pages + Web API) για τη διαχείριση των Clients, των εκδόσεων (Versions) και των ανακοινώσεων (Broadcasts).
   * Χρησιμοποιεί τοπική βάση **SQLite (`central.db`)** για αποθήκευση.
-  * Φιλοξενεί τα πακέτα αναβαθμίσεων `.zip` στον φάκελο `wwwroot/packages/`.
+  * Φιλοξενεί τα πακέτα αναβαθμίσεων `.zip` στον φάκελο `wwwroot/packages/` και τα στατικά αρχεία SQL scripts στον φάκελο `wwwroot/packages/scripts/`.
 * **`Tms.Agent.Wpf` (Client UI & Service):**
   * Διπλής λειτουργίας εφαρμογή (υβριδική):
     * **WPF Panel UI:** Η διεπαφή χρήστη που εμφανίζεται στο System Tray και επιτρέπει χειροκίνητους ελέγχους, εισαγωγή κωδικών και ρυθμίσεις.
@@ -37,8 +37,8 @@ graph TD
 ## 2. Βασικές Ροές Λειτουργίας (Operational Flows)
 
 ### Α. Ροή Ελέγχου & Λήψης Αναβαθμίσεων (Check for Updates)
-1. Ο Agent (είτε η υπηρεσία Service είτε η εφαρμογή WPF) στέλνει αίτημα `POST` στο API του Server (`/api/updates/check`) στέλνοντας το δικό του API Key, το Machine Name και τη λίστα με τα τοπικά εταιρικά προφίλ (ConnectionString, Τρέχουσα Έκδοση, κ.λπ.).
-2. Ο Server συγκρίνει τις εκδόσεις των προφίλ με τις διαθέσιμες εκδόσεις στη βάση δεδομένων του.
+1. Ο Agent (είτε η υπηρεσία Service είτε η εφαρμογή WPF) στέλνει αίτημα `POST` στο API του Server (`/api/updates/check`) με τυχαίο jitter (~2 λεπτά), στέλνοντας το δικό του API Key, το Machine Name και τη λίστα με τα τοπικά εταιρικά προφίλ (ConnectionString, Τρέχουσα Έκδοση, κ.λπ.).
+2. Ο Server συγκρίνει τις εκδόσεις των προφίλ από τη `VersionMetadataCache` (`IMemoryCache`) χωρίς να διαβάζει multi-MB `ScriptContent` από τη βάση, και επιστρέφει μόνο ελαφριά metadata (`ScriptFileUrl` για `Both`/`SqlServer`, κενή λίστα `Scripts` για `Client`).
 3. **Υπολογισμός Έγκρισης (IsAuthorizedByAdmin):**
    * Αν η βάση δεδομένων έχει ήδη ενημερωθεί επιτυχώς (ισχύει για Clients/Operators), η έγκριση δίνεται αυτόματα.
    * Αν ο διαχειριστής έχει πατήσει «Έγκριση Admin» στην κονσόλα για το συγκεκριμένο προφίλ, η έγκριση δίνεται αυτόματα.
@@ -248,6 +248,18 @@ dotnet run -c Release --project Tms.CentralManagement --no-build
 ---
 
 ## 5. Changelog / Ιστορικό Εκδόσεων
+
+### Έκδοση 1.5.105
+* **Ημερομηνία:** 14/12/2026
+* **Αφορά:** Server & Client
+* **Περιγραφή:**
+  * **Server:** Εξάλειψη `OutOfMemoryException` / Large Object Heap bloat στο `CheckForUpdates` (`UpdatesController.cs`):
+    * Εισαγωγή `VersionMetadataCache` (`IMemoryCache`) για εκδόσεις, release notes, console users, broadcasts και redirect settings, καθώς και προ-υπολογισμό του `LastScriptIdentifier` (`SqlScripts.LastScriptIdentifier`) χωρίς ανάγνωση του `ScriptContent` στα polls.
+    * Εξαγωγή και σερβίρισμα των SQL scripts ως στατικά αρχεία (`/packages/scripts/`) μέσω `ScriptStorageService` και streaming fallback endpoint `GET /api/updates/scripts/{id}` + ελαφρύ `GET /api/updates/monitored-dbs`.
+    * Τα μηχανήματα ρόλου `Client` λαμβάνουν πλέον κενή λίστα `Scripts`, ενώ οι νέοι Agents (`>= 1.5.105`) και οι παλιοί Agents που έχουν εκκρεμές Agent self-upgrade λαμβάνουν μόνο `ScriptFileUrl` (χωρίς inline `ScriptContent` στο JSON).
+    * Ενεργοποίηση HTTP Response Compression (`UseResponseCompression`) και αφαίρεση περιττής φόρτωσης `UpdateLogs.LogDetails` στο `GET /api/updates/admin/clients`.
+  * **Client:** On-demand λήψη SQL scripts (`UpdateEngine.EnsureScriptsLoadedAsync`) μόνο κατά το Script Preview / εκτέλεση αναβάθμισης, χρήση `monitored-dbs` endpoint (αντί διπλού `CheckForUpdates` με hardcoded `1.3.2`), αφαίρεση διπλού startup check στο `MainWindow`/`MainViewModel` και προσθήκη jitter (~105–135s) στο polling.
+  * **Tests:** Προσθήκη 6 unit tests στο `UpdatesControllerClientSyncTests`.
 
 ### Έκδοση 1.5.104
 * **Ημερομηνία:** 08/12/2026

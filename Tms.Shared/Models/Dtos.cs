@@ -125,6 +125,7 @@ namespace Tms.Shared.Models
         public int Id { get; set; }
         public string ScriptName { get; set; } = string.Empty;
         public string ScriptContent { get; set; } = string.Empty;
+        public string? ScriptFileUrl { get; set; }
         public int SequenceOrder { get; set; }
     }
 

@@ -406,5 +406,57 @@ INSERT INTO SQL_HISTORY_UPDATE_SCRIPTS (LAST_SCRIPT_NUMBER) VALUES ('2364');
             var ident = ScriptStorageService.ExtractLastScriptIdentifier("UPDATE.sql", sql);
             Assert.Equal("2364", ident);
         }
+
+        [Fact]
+        public async Task ServerMachine_WithUpdatedProgramVersion_ButPendingDbScriptNumber_ReceivesPendingScripts()
+        {
+            var (customer, _) = await SeedCustomerWithVersionAsync(
+                includeScripts: true,
+                oldServerDbVersion: "2364",
+                activeServerDbVersion: null);
+
+            var serverMachine = _context.Clients.First(c => c.CustomerId == customer.Id && c.MachineRole == "Both");
+            var profile = serverMachine.Profiles.First();
+            profile.LastUpdatedVersion = "2026.12.05";
+            profile.LastUpdatedProgramVersion = "2026.12.05";
+            profile.LastUpdatedDbVersion = "2364";
+            profile.LastUpdateStatus = "Success";
+            profile.IsAuthorizedForUpdate = false;
+            await _context.SaveChangesAsync();
+
+            // Client reports Program already at 2026.12.05 (matching latest version), while DB script is at 2364 (< 2365/2364)
+            // Seed a newer version 2026.12.13 with script 2366 and simulate program already bumped to 2026.12.13
+            var v2 = new VersionInfo
+            {
+                VersionNumber = "2026.12.13",
+                TargetType = "Program",
+                IsActive = true,
+                BinaryFileUrl = string.Empty,
+                ReleaseDate = DateTime.UtcNow
+            };
+            v2.Scripts.Add(new SqlScript
+            {
+                ScriptName = "UPDATE_2026_12_13.sql",
+                SequenceOrder = 1,
+                LastScriptIdentifier = "2366",
+                ScriptContent = "---NEW SCRIPT 2366\nSELECT 1;\n---END SCRIPT 2366\n"
+            });
+            _context.Versions.Add(v2);
+            profile.LastUpdatedVersion = "2026.12.13";
+            profile.LastUpdatedProgramVersion = "2026.12.13";
+            await _context.SaveChangesAsync();
+
+            var response = await InvokeCheckAsync(
+                serverMachine,
+                progVer: "2026.12.13",
+                dbVer: "2364",
+                agentVersion: "1.5.106");
+
+            Assert.True(response.HasUpdates);
+            var update = Assert.Single(response.Updates);
+            var script = Assert.Single(update.NewVersion.Scripts);
+            Assert.Equal("UPDATE_2026_12_13.sql", script.ScriptName);
+            Assert.Equal(string.Empty, update.NewVersion.BinaryFileUrl);
+        }
     }
 }

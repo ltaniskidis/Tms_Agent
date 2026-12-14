@@ -455,7 +455,13 @@ namespace Tms.CentralManagement.Controllers
 
                     if (!Version.TryParse(localProfile.CurrentDbVersion, out var currentDbVer))
                     {
-                        if (!Version.TryParse(localProfile.CurrentVersion, out currentDbVer))
+                        if (IsRealDbVersion(localProfile.CurrentDbVersion))
+                        {
+                            // CurrentDbVersion is a script number (e.g. "2364"), not a dotted Version.
+                            // Do not fall back to CurrentVersion (program version) or pending SQL scripts will be skipped.
+                            currentDbVer = new Version(0, 0, 0);
+                        }
+                        else if (!Version.TryParse(localProfile.CurrentVersion, out currentDbVer))
                         {
                             currentDbVer = new Version(0, 0, 0);
                         }
@@ -500,7 +506,7 @@ namespace Tms.CentralManagement.Controllers
                                                     !IsNewerVersion(latestUpdate.VersionNumber, dbProfile.LastUpdatedVersion) &&
                                                     dbProfile.LastUpdateStatus != "Failed";
 
-                            if (isAlreadyUpdated && !dbProfile.IsAuthorizedForUpdate)
+                            if (isAlreadyUpdated && !dbProfile.IsAuthorizedForUpdate && !hasPendingScripts)
                             {
                                 needsUpdate = false;
                             }

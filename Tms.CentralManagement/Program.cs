@@ -3341,12 +3341,33 @@ GO
             BinaryFileUrl = "/packages/app_1.5.105.zip",
             SecurityCode = "clever2026",
             IsActive = true,
-            IsCurrent = true,
+            IsCurrent = false,
             TargetType = "System"
         };
         systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Καταργήθηκε η φόρτωση και σειριοποίηση των multi-MB ScriptContent στο CheckForUpdates· πλέον επιστρέφονται μόνο ελαφριά metadata (ScriptFileUrl) από IMemoryCache, ενώ τα Client workstations δεν λαμβάνουν SQL scripts." });
         systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Server - Προστέθηκε αποθήκευση SQL scripts ως στατικά αρχεία (/packages/scripts), streaming endpoint (/api/updates/scripts/{id}), endpoint monitored-dbs και HTTP Response Compression." });
         systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Ο Agent (v1.5.105) κατεβάζει τα SQL scripts on-demand μόνο κατά την προεπισκόπηση/εκτέλεση αναβάθμισης, χρησιμοποιεί το ελαφρύ /monitored-dbs endpoint και προσθέτει τυχαίο jitter (~2 λεπτά) στο polling." });
+
+        context.Versions.Add(systemReleaseVersion);
+        hasChanges = true;
+    }
+
+    if (!context.Versions.Any(v => v.VersionNumber == "1.5.106"))
+    {
+        var systemReleaseVersion = new VersionInfo
+        {
+            VersionNumber = "1.5.106",
+            ReleaseDate = DateTime.UtcNow,
+            Description = "Αφορά: Client - Ανθεκτική λήψη αρχείων (.zip & .sql) με αυτόματο HTTP Range resume, επαναλήψεις (retries) και fallback σε φρέσκο TLS 1.2 / HTTP 1.1 σε περίπτωση διακοπής σύνδεσης.",
+            BinaryFileUrl = "/packages/app_1.5.106.zip",
+            SecurityCode = "clever2026",
+            IsActive = true,
+            IsCurrent = true,
+            TargetType = "System"
+        };
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Προστέθηκε αυτόματη επανάληψη λήψης (έως 4 προσπάθειες) με HTTP Range resume (206 Partial Content) ώστε να συνεχίζει από το σημείο διακοπής σε .zip και .sql αρχεία." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Προστέθηκε αυτόματο fallback σε φρέσκια σύνδεση HTTP/1.1 με TLS 1.2 όταν διακόπτεται αιφνίδια η σύνδεση TLS 1.3 / pooled (συμβατό με Windows 7, 10 και 11)." });
+        systemReleaseVersion.ReleaseNotes.Add(new ReleaseNote { NotesContent = "Αφορά: Client - Ορίστηκε πεπερασμένο PooledConnectionLifetime (2 λεπτά) στο SocketsHttpHandler του UpdateEngine για αποφυγή σφαλμάτων από κλεισμένα pooled sockets." });
 
         context.Versions.Add(systemReleaseVersion);
         hasChanges = true;
@@ -3476,7 +3497,13 @@ if (app.Environment.IsDevelopment())
 app.UseResponseCompression();
 app.UseHttpsRedirection();
 
-app.UseStaticFiles();
+var staticContentTypes = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+staticContentTypes.Mappings[".sql"] = "text/plain; charset=utf-8";
+
+app.UseStaticFiles(new StaticFileOptions
+{
+    ContentTypeProvider = staticContentTypes
+});
 
 // Serve update packages directly from PublishAndSetup directory
 var publishAndSetupDir = Tms.CentralManagement.Helpers.PathHelper.GetPublishAndSetupPath();
@@ -3487,7 +3514,8 @@ if (!Directory.Exists(publishAndSetupDir))
 app.UseStaticFiles(new StaticFileOptions
 {
     FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(publishAndSetupDir),
-    RequestPath = "/packages"
+    RequestPath = "/packages",
+    ContentTypeProvider = staticContentTypes
 });
 
 app.UseAuthentication();

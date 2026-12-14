@@ -44,7 +44,7 @@ description: >-
 
 ```powershell
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
-dotnet test Tms.Agent.Tests\Tms.Agent.Tests.csproj --no-restore --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false -m:1 --filter "FullyQualifiedName~AgentInstallHelperTests|FullyQualifiedName~CustomerErpStatusHelperTests|FullyQualifiedName~UpdateNotificationPlannerTests|FullyQualifiedName~UpdatesControllerClientSyncTests|FullyQualifiedName~LocalProfileMaskingTests|FullyQualifiedName~ServerUrlValidatorTests"
+dotnet test Tms.Agent.Tests\Tms.Agent.Tests.csproj --no-restore --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false -m:1 --filter "FullyQualifiedName~AgentInstallHelperTests|FullyQualifiedName~CustomerErpStatusHelperTests|FullyQualifiedName~UpdateNotificationPlannerTests|FullyQualifiedName~UpdatesControllerClientSyncTests|FullyQualifiedName~UpdateEngineDownloadTests|FullyQualifiedName~LocalProfileMaskingTests|FullyQualifiedName~ServerUrlValidatorTests"
 dotnet build Tms.Agent.Wpf\Tms.Agent.Wpf.csproj -c Release --no-restore --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false -m:1
 dotnet build Tms.CentralManagement\Tms.CentralManagement.csproj -c Release --no-restore --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false -m:1
 ```

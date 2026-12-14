@@ -3,9 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.InteropServices;
+using System.Security.Authentication;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -19,16 +22,24 @@ namespace Tms.Agent.Core.Services
     public class UpdateEngine
     {
         private readonly HttpClient _httpClient;
+        private readonly bool _hasCustomHttpClient;
 
         public UpdateEngine()
         {
-            _httpClient = new HttpClient();
+            var handler = new SocketsHttpHandler
+            {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+                PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45)
+            };
+            _httpClient = new HttpClient(handler);
             _httpClient.Timeout = TimeSpan.FromMinutes(10);
+            _hasCustomHttpClient = false;
         }
 
         public UpdateEngine(HttpClient httpClient)
         {
             _httpClient = httpClient;
+            _hasCustomHttpClient = true;
         }
 
         public async Task<UpdateCheckResponse?> CheckForUpdatesAsync(
@@ -774,9 +785,23 @@ namespace Tms.Agent.Core.Services
                 }
 
                 log?.Invoke($"Λήψη SQL script '{script.ScriptName}' από {scriptUrl}...");
-                using var response = await _httpClient.GetAsync(scriptUrl);
-                response.EnsureSuccessStatusCode();
-                script.ScriptContent = await response.Content.ReadAsStringAsync();
+                var tempScriptPath = Path.Combine(Path.GetTempPath(), $"tms_script_{Guid.NewGuid():N}.sql");
+                try
+                {
+                    await DownloadFileWithResumeAsync(scriptUrl, tempScriptPath, log);
+                    script.ScriptContent = await File.ReadAllTextAsync(tempScriptPath, Encoding.UTF8);
+                }
+                finally
+                {
+                    try
+                    {
+                        if (File.Exists(tempScriptPath))
+                        {
+                            File.Delete(tempScriptPath);
+                        }
+                    }
+                    catch { }
+                }
             }
         }
 
@@ -1424,44 +1449,12 @@ namespace Tms.Agent.Core.Services
             }
         }
 
-        // Helper to download files, with mock fallback for testing
+        // Helper to download files, with resilient Range resume + TLS 1.2 fallback (and mock fallback in DEBUG)
         private async Task DownloadFileAsync(string url, string destinationPath, Action<string>? log, Action<double>? progressCallback = null)
         {
             try
             {
-                using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-                response.EnsureSuccessStatusCode();
-
-                var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-                using var stream = await response.Content.ReadAsStreamAsync();
-                using var fileStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-                
-                var buffer = new byte[81920];
-                var bytesRead = 0L;
-                int read;
-                while (true)
-                {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                    try
-                    {
-                        read = await stream.ReadAsync(buffer, 0, buffer.Length, cts.Token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw new TimeoutException("Η λήψη του αρχείου διακόπηκε λόγω αδράνειας του δικτύου (Network Read Timeout).");
-                    }
-
-                    if (read <= 0) break;
-
-                    await fileStream.WriteAsync(buffer, 0, read);
-                    bytesRead += read;
-                    
-                    if (progressCallback != null && totalBytes > 0)
-                    {
-                        var percentage = (double)bytesRead / totalBytes * 100.0;
-                        progressCallback.Invoke(percentage);
-                    }
-                }
+                await DownloadFileWithResumeAsync(url, destinationPath, log, progressCallback);
             }
             catch (Exception ex)
             {
@@ -1476,6 +1469,196 @@ namespace Tms.Agent.Core.Services
                 throw;
 #endif
             }
+        }
+
+        /// <summary>
+        /// Downloads a file with automatic retries, HTTP Range resume, and fallback to a fresh TLS 1.2 / HTTP 1.1
+        /// connection when pooled or TLS 1.3 transport connections drop mid-stream.
+        /// </summary>
+        public async Task DownloadFileWithResumeAsync(string url, string destinationPath, Action<string>? log = null, Action<double>? progressCallback = null)
+        {
+            const int maxAttempts = 4;
+            Exception? lastException = null;
+
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                bool useFallbackClient = attempt > 1 && !_hasCustomHttpClient;
+                HttpClient? fallbackClient = null;
+                HttpClient activeClient = _httpClient;
+
+                try
+                {
+                    if (attempt > 1)
+                    {
+                        int delayMs = (attempt - 1) * 1500;
+                        await Task.Delay(delayMs);
+                    }
+
+                    if (useFallbackClient)
+                    {
+                        var fallbackHandler = new SocketsHttpHandler
+                        {
+                            PooledConnectionLifetime = TimeSpan.Zero
+                        };
+                        if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                        {
+                            fallbackHandler.SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+                            {
+                                EnabledSslProtocols = SslProtocols.Tls12
+                            };
+                        }
+                        fallbackClient = new HttpClient(fallbackHandler)
+                        {
+                            Timeout = TimeSpan.FromMinutes(10)
+                        };
+                        activeClient = fallbackClient;
+                    }
+
+                    long existingLength = 0;
+                    if (File.Exists(destinationPath))
+                    {
+                        existingLength = new FileInfo(destinationPath).Length;
+                    }
+
+                    using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                    if (useFallbackClient)
+                    {
+                        request.Version = HttpVersion.Version11;
+                        request.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+                        request.Headers.ConnectionClose = true;
+                    }
+                    if (existingLength > 0)
+                    {
+                        request.Headers.Range = new RangeHeaderValue(existingLength, null);
+                    }
+
+                    using var response = await activeClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+
+                    if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && existingLength > 0)
+                    {
+                        // Server has a different/smaller size or existing file already covers it; restart cleanly from 0
+                        try { File.Delete(destinationPath); } catch { }
+                        using var freshReq = new HttpRequestMessage(HttpMethod.Get, url);
+                        if (useFallbackClient)
+                        {
+                            freshReq.Version = HttpVersion.Version11;
+                            freshReq.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+                            freshReq.Headers.ConnectionClose = true;
+                        }
+                        using var freshResp = await activeClient.SendAsync(freshReq, HttpCompletionOption.ResponseHeadersRead);
+                        freshResp.EnsureSuccessStatusCode();
+                        await WriteResponseStreamToFileAsync(freshResp, destinationPath, 0, progressCallback);
+                        return;
+                    }
+
+                    response.EnsureSuccessStatusCode();
+
+                    bool isPartial = response.StatusCode == HttpStatusCode.PartialContent &&
+                                     existingLength > 0 &&
+                                     response.Content.Headers.ContentRange?.From == existingLength;
+
+                    long startOffset = isPartial ? existingLength : 0;
+                    await WriteResponseStreamToFileAsync(response, destinationPath, startOffset, progressCallback);
+                    return;
+                }
+                catch (Exception ex) when (attempt < maxAttempts && IsTransientDownloadError(ex))
+                {
+                    lastException = ex;
+                    long savedBytes = File.Exists(destinationPath) ? new FileInfo(destinationPath).Length : 0;
+                    log?.Invoke($"Διακοπή σύνδεσης κατά τη λήψη (προσπάθεια {attempt}/{maxAttempts}, {savedBytes} bytes αποθηκευμένα): {ex.Message}. Επανάληψη με TLS 1.2 / Resume...");
+                }
+                catch (Exception ex)
+                {
+                    lastException = ex;
+                    throw;
+                }
+                finally
+                {
+                    fallbackClient?.Dispose();
+                }
+            }
+
+            if (lastException != null)
+            {
+                throw lastException;
+            }
+        }
+
+        private static async Task WriteResponseStreamToFileAsync(
+            HttpResponseMessage response,
+            string destinationPath,
+            long startOffset,
+            Action<double>? progressCallback)
+        {
+            long expectedTotalBytes = -1L;
+            if (startOffset > 0 && response.Content.Headers.ContentRange?.Length is long crLength)
+            {
+                expectedTotalBytes = crLength;
+            }
+            else if (response.Content.Headers.ContentLength is long contentLength)
+            {
+                expectedTotalBytes = startOffset + contentLength;
+            }
+
+            var fileMode = startOffset > 0 ? FileMode.Append : FileMode.Create;
+            using var stream = await response.Content.ReadAsStreamAsync();
+            using var fileStream = new FileStream(destinationPath, fileMode, FileAccess.Write, FileShare.None);
+
+            var buffer = new byte[81920];
+            long bytesWritten = startOffset;
+            int read;
+
+            while (true)
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                try
+                {
+                    read = await stream.ReadAsync(buffer, 0, buffer.Length, cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw new TimeoutException("Η λήψη του αρχείου διακόπηκε λόγω αδράνειας του δικτύου (Network Read Timeout).");
+                }
+
+                if (read <= 0) break;
+
+                await fileStream.WriteAsync(buffer, 0, read);
+                bytesWritten += read;
+
+                if (progressCallback != null && expectedTotalBytes > 0)
+                {
+                    var percentage = (double)bytesWritten / expectedTotalBytes * 100.0;
+                    progressCallback.Invoke(percentage);
+                }
+            }
+
+            await fileStream.FlushAsync();
+
+            if (expectedTotalBytes > 0 && bytesWritten < expectedTotalBytes)
+            {
+                throw new IOException($"Η λήψη διακόπηκε πρόωρα ({bytesWritten}/{expectedTotalBytes} bytes).");
+            }
+        }
+
+        private static bool IsTransientDownloadError(Exception ex)
+        {
+            if (ex is IOException || ex is TimeoutException || ex is TaskCanceledException || ex is System.Net.Sockets.SocketException)
+            {
+                return true;
+            }
+
+            if (ex is HttpRequestException httpEx)
+            {
+                // Do not retry deterministic 4xx client errors (except 408/429)
+                if (httpEx.StatusCode.HasValue)
+                {
+                    int code = (int)httpEx.StatusCode.Value;
+                    return code == 408 || code == 429 || code >= 500;
+                }
+                return true;
+            }
+
+            return ex.InnerException != null && IsTransientDownloadError(ex.InnerException);
         }
 
         // Helper to generate a dummy zip package if the url is unavailable (for testing purposes)

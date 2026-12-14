@@ -249,6 +249,16 @@ dotnet run -c Release --project Tms.CentralManagement --no-build
 
 ## 5. Changelog / Ιστορικό Εκδόσεων
 
+### Έκδοση 1.5.106
+* **Ημερομηνία:** 14/12/2026
+* **Αφορά:** Client
+* **Περιγραφή:**
+  * **Client:** Ανθεκτική λήψη πακέτων `.zip` και `.sql` scripts (`UpdateEngine.DownloadFileWithResumeAsync` & `EnsureScriptsLoadedAsync`):
+    * Αυτόματο retry (έως 4 προσπάθειες) με **HTTP `Range` resume** (`206 Partial Content`) και έλεγχο πληρότητας `ContentLength`.
+    * Αυτόματο fallback σε φρέσκια σύνδεση `HTTP/1.1` με `TLS 1.2` (`ConnectionClose = true`) σε περίπτωση απότομου reset σύνδεσης (`WSAECONNRESET` / TLS 1.3 Schannel drop), με πλήρη συμβατότητα για Windows 7, 10 και 11.
+    * Ορισμός `PooledConnectionLifetime = 2m` & `PooledConnectionIdleTimeout = 45s` στο `SocketsHttpHandler`.
+  * **Tests:** Προσθήκη unit tests στο `UpdateEngineDownloadTests`.
+
 ### Έκδοση 1.5.105
 * **Ημερομηνία:** 14/12/2026
 * **Αφορά:** Server & Client
